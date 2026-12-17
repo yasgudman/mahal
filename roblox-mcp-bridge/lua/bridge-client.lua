@@ -19,7 +19,7 @@ local BRIDGE_TOKEN = "CHANGE_ME_TO_THE_TOKEN_FROM_THE_VPS"
 --[[ ─────────────────────────────────────────────────────────────────────── ]]
 
 local CONFIG = {
-    USE_WEBSOCKET   = true,      -- falls back to long-poll automatically
+    USE_WEBSOCKET   = false,     -- long-poll only: Delta's WS handshake spams the console
     POLL_WAIT_MS    = 25000,     -- keep below the daemon's hold window
     HEARTBEAT_SEC   = 20,
     LOG_PREFIX      = "[bridge]",
@@ -208,15 +208,29 @@ OPS.execute = function(args)
 
     local logs = {}
     local env = getgenv and getgenv() or _G
+    -- `env` is the sandbox the user's chunk will run in (setfenv below), and
+    -- `print` inside that chunk resolves through `env`, NOT through this
+    -- script's own globals. Both have to be swapped, or print() inside the
+    -- executed code goes straight to the real console and never reaches
+    -- `logs`. (Observed on Delta: logs always came back empty.)
     local oldPrint = print
-    local function capture(...)
+    local oldEnvPrint = env.print
+    local oldWarn = env.warn
+    local function record(prefix, ...)
         local parts = {}
         for i = 1, select("#", ...) do
             parts[#parts + 1] = tostring(select(i, ...))
         end
-        logs[#logs + 1] = table.concat(parts, " ")
+        logs[#logs + 1] = prefix .. table.concat(parts, " ")
         if #logs > 200 then table.remove(logs, 1) end
-        oldPrint(...)
+    end
+    local function capture(...)
+        record("", ...)
+        pcall(oldPrint, ...)
+    end
+    local function captureWarn(...)
+        record("warn: ", ...)
+        if oldWarn then pcall(oldWarn, ...) end
     end
 
     local chunk, compileErr = loadstring(code, "=bridge")
@@ -227,10 +241,14 @@ OPS.execute = function(args)
     if setfenv then pcall(setfenv, chunk, env) end
 
     print = capture
-    local started = os.clock()
+    env.print = capture
+    if oldWarn then env.warn = captureWarn end
+    local started = (tick and tick()) or os.clock()
     local results = { pcall(chunk) }
-    local duration = (os.clock() - started) * 1000
+    local duration = (((tick and tick()) or os.clock()) - started) * 1000
     print = oldPrint
+    env.print = oldEnvPrint
+    if oldWarn then env.warn = oldWarn end
 
     local success = table.remove(results, 1)
     if not success then
@@ -583,11 +601,9 @@ local function boot()
         end
     end)
 
-    -- Tell the daemon we are going away when the player leaves.
-    game:BindToClose(function()
-        stopped = true
-        http("POST", "/v1/heartbeat", { sid = SESSION_ID, goodbye = true, meta = meta() })
-    end)
+    -- NOTE: deliberately no game:BindToClose. Firing an HTTP request inside a
+    -- close hook prints executor warnings when the player leaves, and the
+    -- daemon already reaps the session via its own idle timeout.
 end
 
 task.spawn(function()

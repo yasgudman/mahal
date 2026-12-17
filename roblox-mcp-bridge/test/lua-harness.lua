@@ -261,7 +261,7 @@ local SRC = "/root/roblox-mcp-bridge/lua/bridge-client.lua"
 local raw = assert(io.open(SRC, "r")):read("*a")
 local host = os.getenv("BRIDGE_HOST") or "127.0.0.1"
 local port = os.getenv("BRIDGE_PORT") or "8787"
-local token = assert(io.open("/root/roblox-mcp-bridge/.token", "r")):read("*a"):gsub("%s+$", "")
+local token = assert(io.open(os.getenv("BRIDGE_TOKEN_FILE") or "/root/roblox-mcp-bridge/.token", "r")):read("*a"):gsub("%s+$", "")
 
 local patched, n1 = raw:gsub('local BRIDGE_HOST = "(.-)"', 'local BRIDGE_HOST = "' .. host .. '"')
 patched = patched:gsub('local BRIDGE_PORT = %d+', 'local BRIDGE_PORT = ' .. port)

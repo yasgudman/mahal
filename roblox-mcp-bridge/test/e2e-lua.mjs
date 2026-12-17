@@ -3,8 +3,11 @@
 // Proves the Lua file works, not just the Node fake executor.
 import { spawn } from 'node:child_process';
 
-const TOKEN = (await import('node:fs')).readFileSync('/root/roblox-mcp-bridge/.token', 'utf8').trim();
-const BASE = 'http://127.0.0.1:8787';
+const TOKEN = (await import('node:fs')).readFileSync(process.env.BRIDGE_TOKEN_FILE || '/root/roblox-mcp-bridge/.token', 'utf8').trim();
+// Point this at a throwaway daemon (see test/run-isolated.sh). Left on the
+// production port it drives the REAL phone client, so assertions about the
+// fake DataModel (Remotes/CastLine) fail for reasons that aren't bugs.
+const BASE = process.env.BRIDGE_URL || 'http://127.0.0.1:8787';
 
 const mcp = spawn(process.execPath, ['/root/roblox-mcp-bridge/src/mcp-server.mjs'], {
   env: { ...process.env, BRIDGE_URL: BASE, BRIDGE_TOKEN: TOKEN }, stdio: ['pipe', 'pipe', 'inherit'],
