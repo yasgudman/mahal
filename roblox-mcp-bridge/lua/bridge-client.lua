@@ -22,6 +22,7 @@ local CONFIG = {
     USE_WEBSOCKET   = false,     -- long-poll only: Delta's WS handshake spams the console
     POLL_WAIT_MS    = 25000,     -- keep below the daemon's hold window
     HEARTBEAT_SEC   = 20,
+    ALIVE_LOG_SEC   = 60,        -- console liveness line, so "no output" != "dead"
     LOG_PREFIX      = "[bridge]",
     LOCAL_PLAYER_RETRY = 30,     -- seconds to wait for the character
 }
@@ -35,6 +36,10 @@ local LP = Players.LocalPlayer
 -- A session id that survives for this client process only.
 local SESSION_ID = tostring(math.floor(os.time())) .. "-" ..
                    tostring(math.random(100000, 999999))
+
+-- Liveness counters. The client is otherwise silent after its two boot lines,
+-- which reads as "the script died" when you're staring at the console.
+local commandCount = 0
 
 local BASE = string.format("http://%s:%d", BRIDGE_HOST, BRIDGE_PORT)
 local WS_BASE = string.format("ws://%s:%d", BRIDGE_HOST, BRIDGE_PORT)
@@ -406,6 +411,8 @@ local function handleCommand(cmd)
     local op = cmd.op
     local fn = OPS[op]
     local started = os.clock()
+    commandCount = commandCount + 1
+    busy = true
 
     if not fn then
         return {
@@ -595,9 +602,20 @@ local function boot()
 
     -- Heartbeat also over HTTP, so a WS-only registration still shows up as alive.
     task.spawn(function()
+        local ticks = 0
         while not stopped do
             task.wait(CONFIG.HEARTBEAT_SEC)
             http("POST", "/v1/heartbeat", { sid = SESSION_ID, meta = meta() })
+
+            -- Print liveness every CONFIG.ALIVE_LOG_SEC so the console proves the
+            -- script is alive. Silent long-polling looks identical to a dead
+            -- script from the outside, which caused a false "it stopped at
+            -- 18:06" report while the session was in fact polling until 18:13.
+            ticks = ticks + 1
+            local every = math.max(1, math.floor(CONFIG.ALIVE_LOG_SEC / CONFIG.HEARTBEAT_SEC))
+            if ticks % every == 0 then
+                log(string.format("alive — %d command(s), up %ds", commandCount, ticks * CONFIG.HEARTBEAT_SEC))
+            end
         end
     end)
 
