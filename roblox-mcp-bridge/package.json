@@ -1,0 +1,22 @@
+{
+  "name": "roblox-mcp-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Custom Roblox Executor MCP bridge: persistent daemon on the VPS + reusable stdio MCP server for multiple agents.",
+  "bin": {
+    "roblox-bridge-daemon": "./src/daemon.mjs",
+    "roblox-bridge-mcp": "./src/mcp-server.mjs"
+  },
+  "scripts": {
+    "daemon": "node src/daemon.mjs",
+    "mcp": "node src/mcp-server.mjs",
+    "selftest": "node test/selftest.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

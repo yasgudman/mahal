@@ -1,0 +1,11 @@
+# Secrets — never commit. The bridge token lives here.
+.token
+.env
+
+# Generated from .token; contains the real token, so regenerate with
+# `node tools/make-ready-lua.mjs` instead of committing it.
+lua/bridge-client.ready.lua
+
+# Runtime
+node_modules/
+*.log

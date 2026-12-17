@@ -1,0 +1,26 @@
+[Unit]
+Description=Roblox Executor MCP Bridge (daemon for Android executors)
+Documentation=file:///root/roblox-mcp-bridge/README.md
+After=network-online.target tailscaled.service
+Wants=network-online.target
+# Start after Tailscale so the 100.x address exists when we bind to it.
+After=tailscaled.service
+
+[Service]
+Type=simple
+WorkingDirectory=/root/roblox-mcp-bridge
+EnvironmentFile=/root/roblox-mcp-bridge/.env
+ExecStart=/usr/bin/env node /root/roblox-mcp-bridge/src/daemon.mjs
+Restart=always
+RestartSec=3
+# The daemon is a network service for one trusted tailnet; keep it unprivileged.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/root/roblox-mcp-bridge
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
