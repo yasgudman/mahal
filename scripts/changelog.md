@@ -5,6 +5,19 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.1 — Debug log ke file + Rod Picker semua rod + redesign GUI
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`) |
+
+- **Debug log:** tulis ke `FishItKaitun_Log.txt` (buffer flush tiap 1 detik, cap ~48KB). Isi: boot, state transition, phase Coordinator, pemanggilan remote (nama + hasil resolve), toggle UI, heartbeat 5 detik (`hb | state= phase= auto= coins= fish=`), error lengkap. Toggle di Misc → "Log ke File". Baca via bridge pakai `notes/read-fishit-log.lua`.
+- **Rod Picker (tab Rods):** semua rod non-skin (36) dari `ItemUtility:GetFishingRods()`, harga/luck/click, plus "Auto (Best)". Tap untuk set `CFG.targetRodId` (disimpan ke config). `pickRodTarget` sekarang cari di `ROD_PICKER`.
+- **GUI redesign:** window 348x432, header + 4 tab (Kaitun / Rods / Teleport / Misc), section headers, toggle pill 38px, tombol scroll list rapi, floating button bulat 52px (drag guard biar nggak kebuka pas digeser).
+- **Fix ordering:** `hudFrame`/`hudText`/`blackFrame` dideklarasi di depan sebelum dipakai closure tombol Misc.
+
 ### v5.0 — Kaitun Progression balik (auto-sell rarity, keeper lock, auto-buy, daily, teleport tab)
 | | |
 |---|---|
