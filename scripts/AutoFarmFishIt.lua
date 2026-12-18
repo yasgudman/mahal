@@ -20,6 +20,7 @@ local PathfindingService = game:GetService("PathfindingService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
 local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
@@ -178,8 +179,39 @@ local CFG = {
   blackScreen = false,
   autoSellThreshold = 20,
   sellRarityIdx = 3, -- 1=Common, 2=Uncommon, 3=Rare, 4=Epic, 5=Legendary, 6=Mythic
+  targetRodId = 0, -- 0 = Auto (Best Affordable), >0 = Id rod pilihan user
   slideSpeed = 150, -- stud/s untuk smooth slide teleport
 }
+
+local CONFIG_FILE = "FishItKaitun_Config.json"
+
+local function saveConfig()
+  if type(writefile) ~= "function" then return false end
+  local ok = pcall(function()
+    writefile(CONFIG_FILE, HttpService:JSONEncode(CFG))
+  end)
+  return ok
+end
+
+local function loadConfig()
+  if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+  local ok, raw = pcall(function()
+    if isfile(CONFIG_FILE) then return readfile(CONFIG_FILE) end
+    return nil
+  end)
+  if ok and type(raw) == "string" and #raw > 0 then
+    local okJ, parsed = pcall(function() return HttpService:JSONDecode(raw) end)
+    if okJ and type(parsed) == "table" then
+      for k, v in pairs(parsed) do
+        if CFG[k] ~= nil and type(v) == type(CFG[k]) then
+          CFG[k] = v
+        end
+      end
+    end
+  end
+end
+
+loadConfig()
 
 local statusText = "Idle (Siap)"
 local needsRelocate = false
@@ -188,6 +220,7 @@ local caughtSinceSell = 0
 local lastFishCount = 0
 local lastAppliedSellTier = nil
 local lastNoRodLog = 0
+local lastBuyFailLog = 0
 local lastNoSpotLog = 0
 local lastDailyCheck = 0
 local CAST_DIST_AUTO = 17.5
@@ -642,28 +675,47 @@ local function runProgressionStep()
 
   local coins = data:Get("Coins") or 0
 
-  -- Auto-Buy & Equip Rod terbaik sesuai koin
+  -- Auto-Buy & Equip Rod (Auto Best atau Target Rod pilihan user)
   if CFG.autoBuyRod and RF_PurchaseRod then
     local byId = getOwnedRodMap()
-    local bestOwnedIdx = 1
-    for i, r in ipairs(ROD_CATALOG) do
-      if byId[r.id] then bestOwnedIdx = i end
-    end
-    for i = #ROD_CATALOG, bestOwnedIdx + 1, -1 do
-      local target = ROD_CATALOG[i]
-      if coins >= target.price then
-        setStatus("Beli Rod: " .. target.name)
-        local ok, res, uuid = pcall(function() return RF_PurchaseRod:InvokeServer(target.id) end)
-        if ok and res then
-          stats.buys = stats.buys + 1
-          log("beli rod: " .. target.name)
-          if uuid and RE_EquipItem then
-            RE_EquipItem:FireServer(uuid, "Fishing Rods")
+    local target = nil
+
+    if CFG.targetRodId and CFG.targetRodId > 0 then
+      for _, r in ipairs(ROD_CATALOG) do
+        if r.id == CFG.targetRodId then
+          if not byId[r.id] and coins >= r.price then
+            target = r
           end
-          task.wait(0.3)
-          coins = data:Get("Coins") or 0
+          break
         end
-        break
+      end
+    else
+      local bestOwnedIdx = 1
+      for i, r in ipairs(ROD_CATALOG) do
+        if byId[r.id] then bestOwnedIdx = i end
+      end
+      for i = #ROD_CATALOG, bestOwnedIdx + 1, -1 do
+        if coins >= ROD_CATALOG[i].price then
+          target = ROD_CATALOG[i]
+          break
+        end
+      end
+    end
+
+    if target then
+      setStatus("Beli Rod: " .. target.name)
+      local ok, res, uuid = pcall(function() return RF_PurchaseRod:InvokeServer(target.id) end)
+      if ok and res then
+        stats.buys = stats.buys + 1
+        log("beli rod: " .. target.name)
+        if uuid and RE_EquipItem then
+          RE_EquipItem:FireServer(uuid, "Fishing Rods")
+        end
+        task.wait(0.3)
+        coins = data:Get("Coins") or 0
+      elseif os.clock() - lastBuyFailLog > 5 then
+        lastBuyFailLog = os.clock()
+        log(string.format("gagal beli rod %s: ok=%s res=%s err=%s", target.name, tostring(ok), tostring(res), tostring(uuid)))
       end
     end
   end
@@ -987,20 +1039,52 @@ addCorner(statusLabel, 6)
 addToggle(pKaitun, "Master Kaitun Auto-Farm", CFG.kaitunEnabled, function(v)
   CFG.kaitunEnabled = v
   setStatus(v and "Memulai Kaitun..." or "Pause (OFF)")
+  saveConfig()
 end)
-addToggle(pKaitun, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.autoEquip = v end)
-addToggle(pKaitun, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v end)
-addToggle(pKaitun, "Auto-Buy & Equip Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v end)
-addToggle(pKaitun, "Auto-Buy & Equip Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v end)
-addToggle(pKaitun, "Auto-Sell Every N Caught", CFG.autoSell, function(v) CFG.autoSell = v end)
+addToggle(pKaitun, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.autoEquip = v; saveConfig() end)
+addToggle(pKaitun, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v; saveConfig() end)
+addToggle(pKaitun, "Auto-Buy & Equip Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v; saveConfig() end)
+
+local function getTargetRodLabel()
+  if not CFG.targetRodId or CFG.targetRodId == 0 then
+    return "🎣 Target Rod: Auto (Best)"
+  end
+  for _, r in ipairs(ROD_CATALOG) do
+    if r.id == CFG.targetRodId then
+      return string.format("🎣 Target: %s (%s)", r.name, formatCoins(r.price))
+    end
+  end
+  return "🎣 Target Rod: Auto (Best)"
+end
+
+local targetRodBtn
+targetRodBtn = addActionBtn(pKaitun, getTargetRodLabel(), Color3.fromRGB(30, 64, 175), function()
+  local curIdx = 0
+  for i, r in ipairs(ROD_CATALOG) do
+    if r.id == CFG.targetRodId then curIdx = i break end
+  end
+  local nextIdx = curIdx + 1
+  if nextIdx > #ROD_CATALOG then
+    CFG.targetRodId = 0
+  else
+    CFG.targetRodId = ROD_CATALOG[nextIdx].id
+  end
+  targetRodBtn.Text = getTargetRodLabel()
+  saveConfig()
+end)
+
+addToggle(pKaitun, "Auto-Buy & Equip Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v; saveConfig() end)
+addToggle(pKaitun, "Auto-Sell Every N Caught", CFG.autoSell, function(v) CFG.autoSell = v; saveConfig() end)
 addSlider(pKaitun, "Sell Every", "ikan", 5, 50, CFG.autoSellThreshold, function(val)
   CFG.autoSellThreshold = val
+  saveConfig()
 end)
 local rarityBtn
 rarityBtn = addActionBtn(pKaitun, "🐟 Sell Max Rarity: " .. RARITY_TIERS[CFG.sellRarityIdx].name, Color3.fromRGB(30, 64, 175), function()
   CFG.sellRarityIdx = (CFG.sellRarityIdx % #RARITY_TIERS) + 1
   local t = RARITY_TIERS[CFG.sellRarityIdx]
   rarityBtn.Text = "🐟 Sell Max Rarity: " .. t.name
+  saveConfig()
   if RF_UpdateSellTier then
     task.spawn(function()
       pcall(function() RF_UpdateSellTier:InvokeServer(t.tier) end)
@@ -1012,6 +1096,7 @@ end)
 -- Teleport Tab Controls (dengan Slide Speed Slider)
 addSlider(pTeleport, "Slide Speed", "stud/s", 50, 350, CFG.slideSpeed, function(val)
   CFG.slideSpeed = val
+  saveConfig()
 end)
 addActionBtn(pTeleport, "⛔ Cancel Slide", Color3.fromRGB(153, 27, 27), function()
   isSliding = false
@@ -1072,8 +1157,13 @@ end)
 addToggle(pMisc, "Kaitun HUD Overlay", CFG.hudVisible, function(v)
   CFG.hudVisible = v
   hudFrame.Visible = v
+  saveConfig()
 end)
-addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v end)
+addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v; saveConfig() end)
+addActionBtn(pMisc, "💾 Save Config Sekarang", Color3.fromRGB(16, 185, 129), function()
+  local ok = saveConfig()
+  log(ok and ("config tersimpan ke " .. CONFIG_FILE) or "saveConfig tidak didukung executor")
+end)
 addActionBtn(pMisc, "🌑 Black Screen AFK Mode", Color3.fromRGB(31, 41, 55), function()
   CFG.blackScreen = true
   blackFrame.Visible = true
