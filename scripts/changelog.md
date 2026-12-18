@@ -5,6 +5,20 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.5 — Label rarity dari data server + tombol rarity responsif + pcall statusLabel
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Masalah user** | tombol "Sell Max Rarity" tetep nampilin "Legendary" padahal setting backpack = Mythic; kena BAC 1222 |
+| **Log**: 0 baris `threshold`/`sellMaxRarity` → tap nggak pernah masuk handler (atau handler gagal sebelum log). `data.AutoSellThreshold=6` vs `CFG.sellMaxRarity=5` (mismatch label) |
+
+- **Label rarity sekarang baca `data:Get("AutoSellThreshold")`** tiap tick HUD (server truth), bukan CFG. Jadi bakal sama dengan setting in-game/backpack.
+- **Tap handler rarity:** forward-declare `rarityBtn` (no local-with-initializer), `log("rarity tap")` di statement pertama, seluruh body dalam `pcall` + log error; cur diambil dari data, next dihitung cyclic `{5,6,7}` persis UI game.
+- **`applySellThreshold(tier)`** terima parameter; log `threshold invoke start|done`.
+- **`statusLabel.Text` dibungkus pcall** (penyebab `[HUD-ERR@statusLabel]` tiap tick — `The current thread cannot access 'Instance' (lacking capability Plugin)`); label tetap di-update lewat pcall.
+- `sellEveryBtn` juga dibungkus pcall + forward-declare.
+
 ### v5.4 — Gate Auto Fishing native pakai spot valid + matikan saat cast ditolak
 | | |
 |---|---|
