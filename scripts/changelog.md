@@ -5,6 +5,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.4 — Gate Auto Fishing native pakai spot valid + matikan saat cast ditolak
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Log v5.3 (BAC 10223)**: `AutoFishing` persisten true setelah rejoin → loop skip `ensureFishingSpot` → module Auto spam `cast ditolak (Cannot fish here!)` puluhan kali (18:19:26–54) → nyangkut `AwaitingCast` ~36 dtk → kick. |
+
+- **Gate baru:** kalau `data.AutoFishing == true` tapi `isAtValidSpot()` false → `disableNativeAuto()` (`SetAutoFishingEnabled:FireServer(false)`), lalu `ensureRodEquipped` + `ensureFishingSpot` + `enableNativeAuto()` lagi.
+- **RequestRejected:** hitung `rejectCount`; ≥2 kali + auto nyala → matikan auto (stop spam cast). Reset ke 0 saat phase `AwaitingCast`.
+- **HUD-ERR ditemukan:** `The current thread cannot access 'Instance' (lacking capability Plugin)` tiap tick — penyebab HUD loop mati di v5.1/v5.2. Sekarang dilog `[HUD-ERR@<step>]` buat lacak step-nya.
+- **Log:** `hb` tiap 5 dtk muncul lagi (loop selamat berkat pcall).
+
 ### v5.3 — Log flush tiap baris + pcall HUD loop + tunda threshold ke Idle
 | | |
 |---|---|
