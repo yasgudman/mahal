@@ -785,6 +785,16 @@ local function slideToIsland(isl)
   return true
 end
 
+local function isAtValidSpot()
+  local char = player.Character
+  local hrp = char and char:FindFirstChild("HumanoidRootPart")
+  local hum = char and char:FindFirstChildOfClass("Humanoid")
+  if not hrp or not hum or hum.Health <= 0 then return false end
+  if hum.FloorMaterial == Enum.Material.Water then return false end
+  local fishParams = makeFishRayParams()
+  return canFishFrom(hrp.Position, hrp.CFrame.LookVector, fishParams)
+end
+
 local function getQuestProgressSummary()
   local qData = data:Get("Quests")
   if type(qData) ~= "table" or type(qData.Mainline) ~= "table" then
@@ -939,7 +949,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.3"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.4"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1315,7 +1325,9 @@ end))
 -- HUD Refresh Loop (dibungkus pcall: kalau error, dicatat ke log + tetap jalan)
 task.spawn(function()
   while not getgenv().FISHAUTO_STOP and gui.Parent do
+    local hudStep = "start"
     local okLoop, errLoop = pcall(function()
+      hudStep = "inv"
       local inv = data:Get("Inventory")
       local fish = inv and inv["Fish"]
       local curFish = type(fish) == "table" and #fish or 0
@@ -1325,6 +1337,7 @@ task.spawn(function()
       lastFishCount = curFish
       refreshCaughtCounter()
 
+      hudStep = "hb"
       local coinsNow = data:Get("Coins") or 0
       if os.clock() - lastHeartbeat >= 5 then
         lastHeartbeat = os.clock()
@@ -1333,14 +1346,20 @@ task.spawn(function()
           tostring(stateName), tostring(okS and snapNow and snapNow.Phase or "?"),
           tostring(CFG.autoFarm), formatCoins(coinsNow), curFish))
       end
+      hudStep = "calc"
       local elapsedHr = math.max(1 / 3600, (os.clock() - sessionStartClock) / 3600)
       local coinsPerHr = math.max(0, (coinsNow - sessionStartCoins) / elapsedHr)
       local fishPerHr = stats.fishCaught / elapsedHr
+      hudStep = "activeRod"
       local rodName = getActiveRodName()
+      hudStep = "loc"
       local loc = tostring(player:GetAttribute("LocationName") or "?")
+      hudStep = "quest"
       local qStr = getQuestProgressSummary()
 
+      hudStep = "statusLabel"
       statusLabel.Text = string.format("[%s] %s", stateName, statusText)
+      hudStep = "hudText"
       if CFG.hudVisible then
         hudText.Text = string.format(
           "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s | Pulau: %s\nQuest: %s\nSell: %d/%d max %s",
@@ -1352,11 +1371,12 @@ task.spawn(function()
           TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
         )
       end
+      hudStep = "flush"
       if #LOG_BUF > 0 then flushLog() end
     end)
     if not okLoop then
       pcall(function()
-        local msg = "[HUD-ERR] " .. tostring(errLoop)
+        local msg = "[HUD-ERR@" .. tostring(hudStep) .. "] " .. tostring(errLoop)
         print(msg)
         local prev = ""
         if type(isfile) == "function" and isfile(LOG_FILE) then prev = readfile(LOG_FILE) or "" end
@@ -1388,6 +1408,14 @@ local function enableNativeAuto()
   return ok
 end
 
+local function disableNativeAuto()
+  local re = rem("RE", "SetAutoFishingEnabled")
+  if not re then return false end
+  local ok = pcall(function() re:FireServer(false) end)
+  log("native AutoFishing -> FireServer(false) ok=" .. tostring(ok))
+  return ok
+end
+
 local function guard()
   if getgenv().FISHAUTO_STOP or not CFG.autoFarm then return false end
   if isBusyBlocked() then return false end
@@ -1395,15 +1423,22 @@ local function guard()
   return FC.Core:HasLivingCharacter()
 end
 
+local rejectCount = 0
+local lastRejectAt = 0
 if FC.Core and FC.Core.RequestRejected then
   addConn(FC.Core.RequestRejected:Connect(function(reason)
     needsRelocate = true
-    log("cast ditolak (" .. tostring(reason) .. "), cari spot baru")
+    rejectCount = rejectCount + 1
+    lastRejectAt = os.clock()
+    log("cast ditolak #" .. rejectCount .. " (" .. tostring(reason) .. "), cari spot baru")
+    if rejectCount >= 2 and data:Get("AutoFishing") == true then
+      disableNativeAuto()
+    end
   end))
 end
 
 task.spawn(function()
-  log("FishIt v5.3 (Kaitun + Native Auto + Verbose Log) siap")
+  log("FishIt v5.4 (Kaitun + Native Auto + Spot Gate) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1414,6 +1449,7 @@ task.spawn(function()
         if snap.Phase ~= lastPhaseLogged then
           log("phase " .. tostring(lastPhaseLogged) .. " -> " .. tostring(snap.Phase))
           lastPhaseLogged = snap.Phase
+          if snap.Phase == "AwaitingCast" then rejectCount = 0 end
         end
 
         if snap.Phase == "Reeling" then
@@ -1455,11 +1491,16 @@ task.spawn(function()
         buyBaitPass()
         -- =========================
 
-        -- Native Auto Fishing aktif? Biarkan module Auto milik game yang mancing.
+        -- Native Auto Fishing aktif? Cuma izinkan kalau posisi & arah memang valid.
         if data:Get("AutoFishing") == true then
-          setState("FISH_LOOP", "Auto Fishing native aktif")
-          task.wait(0.5)
-          return
+          if isAtValidSpot() then
+            setState("FISH_LOOP", "Auto Fishing native aktif")
+            task.wait(0.5)
+            return
+          end
+          log("auto native nyala tapi spot invalid -> matikan dulu")
+          disableNativeAuto()
+          task.wait(0.3)
         end
 
         if not ensureRodEquipped() then
@@ -1494,7 +1535,7 @@ end)
 
 return {
   started = true,
-  version = "5.3-kaitun",
+  version = "5.4-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
