@@ -5,6 +5,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3.2 — Kaitun Full Progression + Smooth Slide Teleport Slider
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), pakai `FindFirstChild` (tanpa `Net` factory) + Smooth Slide Slider — **siap tes live Delta** |
+
+- Kembalikan fitur penuh **Kaitun Progression** (Auto-Claim Daily, Auto-Sell, Auto-Buy & Equip Rod/Bait terbaik, Quest tracker) memakai `netMod:FindFirstChild(...)` (tidak menyentuh factory `sleitnick_net`).
+- Tambah **Slide Speed Slider** (50–350 stud/s, default 150) di tab **Teleport**: perjalanan antar-pulau naik ke ketinggian jelajah lalu slide halus via `RunService.Heartbeat` + turun ke daratan solid + auto-walk ke air.
+
 ### v3.1 — Opsi B Safe (Mobile GUI + Coordinator + BackpackController + MoveTo)
 | | |
 |---|---|
