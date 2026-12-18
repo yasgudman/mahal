@@ -5,6 +5,19 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v4 — Kaitun State Machine + Keeper Lock + Endgame Quest Tracker + Metrics HUD
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), 8 remote + endgame quests + Keeper Lock terverifikasi live di sesi `1797576759-953724` |
+
+- **State Machine:** `BOOT -> FAVORITE_SELL -> CHECK_UPGRADE (curated ladder + reserve coins + Target Rod) -> EQUIP_BEST -> TELEPORT_SPOT -> FISH_LOOP (Coordinator)`.
+- **Keeper Lock (`RE/FavoriteItem`):** otomatis favorite ikan Mythic/SECRET (`tier >= 6`), Shiny, atau Mutated (`VariantId`) sebelum `RF/SellAllItems`.
+- **Endgame Quest Tracker:** prioritas melacak `Deep Sea Quest`, `Element Quest`, dan `Diamond Researcher` langsung dari `Replion` + `Modules.Quests`.
+- **Kaitun Status Overlay:** tampilkan State, Target Rod, Coins, **Coins/hr**, **Fish/hr**, Rod aktif, Pulau, dan Quest Progress.
+
 ### v3.5 — Target Rod Selector + Save/Load Config
 | | |
 |---|---|
