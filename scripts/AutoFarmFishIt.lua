@@ -64,6 +64,26 @@ local RF_ClaimDaily = findRemote("RF/ClaimDailyLogin")
 local RE_EquipItem = findRemote("RE/EquipItem")
 local RE_EquipBait = findRemote("RE/EquipBait")
 
+local CONNS = {}
+local function addConn(conn)
+  if conn then CONNS[#CONNS + 1] = conn end
+  return conn
+end
+
+local function cleanupAll()
+  isSliding = false
+  getgenv().FISHAUTO_STOP = true
+  getgenv().FISHAUTO_RUNNING = false
+  pcall(function() RunService:Set3dRenderingEnabled(true) end)
+  for i = #CONNS, 1, -1 do
+    pcall(function() CONNS[i]:Disconnect() end)
+    CONNS[i] = nil
+  end
+  if gui and gui.Parent then
+    gui:Destroy()
+  end
+end
+
 local RARITY_TIERS = {
   { tier = 1, name = "Common" },
   { tier = 2, name = "Uncommon" },
@@ -73,22 +93,36 @@ local RARITY_TIERS = {
   { tier = 6, name = "Mythic" },
 }
 
--- Katalog Rod & Bait dari ItemUtility (diurutkan harga naik)
+-- Blacklist rod jebakan (luck lebih rendah dari rod sebelumnya)
+local TRAP_RODS = {
+  ["Carbon Rod"] = true,
+  ["Ice Rod"] = true,
+  ["Midnight Rod"] = true,
+}
+
+-- Katalog Rod & Bait dari ItemUtility (Rod diurutkan berdasarkan stat score, bukan harga)
 local ROD_CATALOG = {}
 local ROD_NAMES = {}
 for _, r in ipairs(ItemUtility:GetFishingRods()) do
   if type(r) == "table" and r.Data and r.Data.Id then
-    ROD_NAMES[r.Data.Id] = { name = r.Data.Name, price = r.Price or 0 }
-    if type(r.Price) == "number" and not r.Unpurchasable and not r.HiddenInShop then
+    local luck = r.Luck or (r.RollData and r.RollData.BaseLuck) or r.Data.Luck or 0
+    local click = r.ClickPower or r.Data.ClickPower or 0
+    local res = r.Resilience or r.Data.Resilience or 0
+    local score = (luck * 100) + (click * 500) + (res * 2)
+    ROD_NAMES[r.Data.Id] = { name = r.Data.Name, price = r.Price or 0, score = score }
+    if type(r.Price) == "number" and not r.Unpurchasable and not r.HiddenInShop and not TRAP_RODS[r.Data.Name] then
       ROD_CATALOG[#ROD_CATALOG + 1] = {
         id = r.Data.Id,
         name = r.Data.Name,
         price = r.Price,
+        luck = luck,
+        click = click,
+        score = score,
       }
     end
   end
 end
-table.sort(ROD_CATALOG, function(a, b) return a.price < b.price end)
+table.sort(ROD_CATALOG, function(a, b) return a.score < b.score end)
 
 local BAIT_CATALOG = {}
 for _, b in ipairs(ItemUtility:GetBaits()) do
@@ -139,6 +173,7 @@ local CFG = {
   autoBuyRod = true,
   autoBuyBait = true,
   autoSell = true,
+  antiAfk = true,
   hudVisible = true,
   blackScreen = false,
   autoSellThreshold = 20,
@@ -229,14 +264,14 @@ local function findRodSlotInHotbar()
   local _, byUuid = getOwnedRodMap()
   if type(eqItems) ~= "table" then return nil, nil end
 
-  local bestSlot, bestUuid, bestPrice = nil, nil, -1
+  local bestSlot, bestUuid, bestScore = nil, nil, -1
   for slot, uuid in ipairs(eqItems) do
     local id = byUuid[uuid]
     if id then
       local info = ROD_NAMES[id]
-      local price = info and info.price or 0
-      if price > bestPrice then
-        bestPrice = price
+      local score = info and info.score or 0
+      if score > bestScore then
+        bestScore = score
         bestSlot = slot
         bestUuid = uuid
       end
@@ -246,24 +281,26 @@ local function findRodSlotInHotbar()
 end
 
 local function ensureRodEquipped()
-  if data:Get("EquippedType") == "Fishing Rods" then
-    return true
+  if not CFG.autoEquip then
+    return data:Get("EquippedType") == "Fishing Rods"
   end
-  if not CFG.autoEquip then return false end
 
   local slot, rodUuid = findRodSlotInHotbar()
-  if not slot and RE_EquipItem then
-    local byId = getOwnedRodMap()
-    local bestUuid = nil
-    for i = #ROD_CATALOG, 1, -1 do
-      local uuid = byId[ROD_CATALOG[i].id]
-      if uuid then bestUuid = uuid break end
-    end
-    if bestUuid then
-      RE_EquipItem:FireServer(bestUuid, "Fishing Rods")
-      task.wait(0.4)
-      slot, rodUuid = findRodSlotInHotbar()
-    end
+  -- Cek apakah ada rod lebih bagus di inventory yang belum masuk hotbar
+  local byId = getOwnedRodMap()
+  local bestOwnedUuid = nil
+  for i = #ROD_CATALOG, 1, -1 do
+    local uuid = byId[ROD_CATALOG[i].id]
+    if uuid then bestOwnedUuid = uuid break end
+  end
+  if bestOwnedUuid and bestOwnedUuid ~= rodUuid and RE_EquipItem then
+    RE_EquipItem:FireServer(bestOwnedUuid, "Fishing Rods")
+    task.wait(0.4)
+    slot, rodUuid = findRodSlotInHotbar()
+  end
+
+  if data:Get("EquippedType") == "Fishing Rods" and (not rodUuid or data:Get("EquippedId") == rodUuid) then
+    return true
   end
 
   if not slot then
@@ -276,11 +313,11 @@ local function ensureRodEquipped()
 
   BC:ToolbarInput(slot, rodUuid, "")
   stats.equips = stats.equips + 1
-  log("equip rod slot " .. tostring(slot))
+  log("equip/swap rod slot " .. tostring(slot))
 
   local deadline = os.clock() + 2.0
   while os.clock() < deadline and not getgenv().FISHAUTO_STOP do
-    if data:Get("EquippedType") == "Fishing Rods" then
+    if data:Get("EquippedType") == "Fishing Rods" and data:Get("EquippedId") == rodUuid then
       return true
     end
     task.wait(0.1)
@@ -584,8 +621,8 @@ local function runProgressionStep()
   end
   lastFishCount = curFishCount
 
-  -- Auto-Sell setiap N ikan tertangkap + sync Rarity Threshold
-  if CFG.autoSell and RF_SellAll and (caughtSinceSell >= CFG.autoSellThreshold or curFishCount >= CFG.autoSellThreshold) then
+  -- Auto-Sell hanya berdasarkan caughtSinceSell (anti-spam jika ada ikan high-rarity yang tersisa)
+  if CFG.autoSell and RF_SellAll and caughtSinceSell >= CFG.autoSellThreshold then
     local tierInfo = RARITY_TIERS[CFG.sellRarityIdx] or RARITY_TIERS[1]
     if RF_UpdateSellTier and lastAppliedSellTier ~= tierInfo.tier then
       pcall(function() RF_UpdateSellTier:InvokeServer(tierInfo.tier) end)
@@ -676,24 +713,24 @@ end
 
 local function makeDraggable(handle, target)
   local dragging, dragStart, startPos
-  handle.InputBegan:Connect(function(inp)
+  addConn(handle.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       dragging = true
       dragStart = inp.Position
       startPos = target.Position
     end
-  end)
-  UserInputService.InputChanged:Connect(function(inp)
+  end))
+  addConn(UserInputService.InputChanged:Connect(function(inp)
     if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
       local delta = inp.Position - dragStart
       target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
     end
-  end)
-  UserInputService.InputEnded:Connect(function(inp)
+  end))
+  addConn(UserInputService.InputEnded:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       dragging = false
     end
-  end)
+  end))
 end
 
 -- Floating Toggle Button
@@ -911,22 +948,22 @@ local function addSlider(parent, label, unit, minVal, maxVal, defaultVal, onChan
     onChange(val)
   end
 
-  track.InputBegan:Connect(function(inp)
+  addConn(track.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       sliding = true
       updateFromInput(inp)
     end
-  end)
-  UserInputService.InputChanged:Connect(function(inp)
+  end))
+  addConn(UserInputService.InputChanged:Connect(function(inp)
     if sliding and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
       updateFromInput(inp)
     end
-  end)
-  UserInputService.InputEnded:Connect(function(inp)
+  end))
+  addConn(UserInputService.InputEnded:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       sliding = false
     end
-  end)
+  end))
 end
 
 local pKaitun = createPage("Kaitun")
@@ -1028,6 +1065,7 @@ blackFrame.Parent = gui
 blackFrame.MouseButton1Click:Connect(function()
   CFG.blackScreen = false
   blackFrame.Visible = false
+  pcall(function() RunService:Set3dRenderingEnabled(true) end)
 end)
 
 -- Misc Tab Controls
@@ -1035,9 +1073,11 @@ addToggle(pMisc, "Kaitun HUD Overlay", CFG.hudVisible, function(v)
   CFG.hudVisible = v
   hudFrame.Visible = v
 end)
+addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v end)
 addActionBtn(pMisc, "🌑 Black Screen AFK Mode", Color3.fromRGB(31, 41, 55), function()
   CFG.blackScreen = true
   blackFrame.Visible = true
+  pcall(function() RunService:Set3dRenderingEnabled(false) end)
 end)
 addActionBtn(pMisc, "⚡ FPS Boost (Low Graphics)", Color3.fromRGB(30, 58, 138), function()
   pcall(function()
@@ -1049,11 +1089,19 @@ addActionBtn(pMisc, "⚡ FPS Boost (Low Graphics)", Color3.fromRGB(30, 58, 138),
   log("FPS Boost aktif")
 end)
 addActionBtn(pMisc, "🛑 Stop & Destroy GUI", Color3.fromRGB(153, 27, 27), function()
-  isSliding = false
-  getgenv().FISHAUTO_STOP = true
-  getgenv().FISHAUTO_RUNNING = false
-  gui:Destroy()
+  cleanupAll()
 end)
+
+-- Anti-AFK Listener (VirtualUser hanya saat Idled, dibersihkan lewat CONNS)
+local VirtualUser = game:GetService("VirtualUser")
+addConn(player.Idled:Connect(function()
+  if CFG.antiAfk then
+    pcall(function()
+      VirtualUser:CaptureController()
+      VirtualUser:ClickButton2(Vector2.new())
+    end)
+  end
+end))
 
 -- HUD Refresh Loop
 task.spawn(function()
@@ -1083,15 +1131,24 @@ local function guard()
   return FC.Core:HasLivingCharacter()
 end
 
-local rejConn
 if FC.Core and FC.Core.RequestRejected then
-  rejConn = FC.Core.RequestRejected:Connect(function(reason)
+  addConn(FC.Core.RequestRejected:Connect(function(reason)
     needsRelocate = true
     log("cast ditolak (" .. tostring(reason) .. "), cari spot baru")
-  end)
+  end))
 end
 
 task.spawn(function()
+  log(string.format(
+    "remotes: BuyRod=%s BuyBait=%s SellAll=%s SellTier=%s Daily=%s EqItem=%s EqBait=%s",
+    RF_PurchaseRod and "OK" or "NIL",
+    RF_PurchaseBait and "OK" or "NIL",
+    RF_SellAll and "OK" or "NIL",
+    RF_UpdateSellTier and "OK" or "NIL",
+    RF_ClaimDaily and "OK" or "NIL",
+    RE_EquipItem and "OK" or "NIL",
+    RE_EquipBait and "OK" or "NIL"
+  ))
   log("Kaitun UI siap (Slide Speed " .. tostring(CFG.slideSpeed) .. ")")
   while not getgenv().FISHAUTO_STOP do
     if not CFG.kaitunEnabled or isSliding then
@@ -1172,8 +1229,7 @@ task.spawn(function()
     end
   end
 
-  if rejConn then rejConn:Disconnect() end
-  getgenv().FISHAUTO_RUNNING = false
+  cleanupAll()
   log("Kaitun stopped")
 end)
 
