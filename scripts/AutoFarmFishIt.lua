@@ -61,11 +61,16 @@ local function rem(kind, name)
     return Net:RemoteEvent(name)
   end)
   REMOTE_CACHE[key] = (ok and obj) or false
+  if log then
+    log("remote " .. key .. (ok and (" ok -> " .. tostring(obj and obj.Name)) or (" FAIL: " .. tostring(obj):sub(1, 80))))
+  end
   return REMOTE_CACHE[key] or nil
 end
 
 local CONNS = {}
 local gui = nil
+local log        -- forward; di-assign di bagian State & Config
+local flushLog   -- forward
 
 local function addConn(conn)
   if conn then CONNS[#CONNS + 1] = conn end
@@ -80,6 +85,8 @@ local function cleanupAll()
     pcall(function() CONNS[i]:Disconnect() end)
     CONNS[i] = nil
   end
+  if log then log("cleanup: stop & destroy") end
+  if flushLog then pcall(flushLog) end
   if gui and gui.Parent then
     gui:Destroy()
   end
@@ -113,6 +120,33 @@ table.sort(ROD_CATALOG, function(a, b)
   if a.score == b.score then return a.price < b.price end
   return a.score < b.score
 end)
+
+-- Semua rod non-skin untuk picker ("pilih rod mana aja")
+local ROD_PICKER = {}
+do
+  local seen = {}
+  for _, r in ipairs(ItemUtility:GetFishingRods()) do
+    if type(r) == "table" and r.Data and r.Data.Id and not r.IsSkin
+      and (r.Data.Type == "Fishing Rods" or r.Data.Type == nil) and not seen[r.Data.Id] then
+      seen[r.Data.Id] = true
+      local luck = r.Luck or (r.RollData and r.RollData.BaseLuck) or r.Data.Luck or 0
+      local click = r.ClickPower or r.Data.ClickPower or 0
+      ROD_PICKER[#ROD_PICKER + 1] = {
+        id = r.Data.Id,
+        name = r.Data.Name or ("Rod #" .. tostring(r.Data.Id)),
+        price = r.Price or 0,
+        luck = luck,
+        click = click,
+      }
+    end
+  end
+  table.sort(ROD_PICKER, function(a, b)
+    local ap, bp = a.price > 0, b.price > 0
+    if ap ~= bp then return ap end
+    if a.price ~= b.price then return a.price < b.price end
+    return tostring(a.name) < tostring(b.name)
+  end)
+end
 
 -- Katalog Bait (untuk auto-buy bait terbaik sesuai koin)
 -- Luck bait ada di Modifiers.BaseLuck (bukan field top-level).
@@ -184,6 +218,7 @@ local CFG = {
   antiAfk = true,
   hudVisible = true,
   blackScreen = false,
+  debugLog = true,           -- tulis log ke FishItKaitun_Log.txt
 }
 
 local CONFIG_FILE = "FishItKaitun_Config.json"
@@ -222,21 +257,53 @@ local needsRelocate = false
 local lastFishCount = 0
 local lastNoRodLog = 0
 local lastNoSpotLog = 0
+local lastHeartbeat = 0
 local sessionStartClock = os.clock()
 local sessionStartCoins = data:Get("Coins") or 0
 local CAST_DIST_AUTO = 17.5
 local CLICK_DELAY = 0.19
 
-local function log(msg)
-  LOG[#LOG + 1] = string.format("%.2f %s", os.clock(), msg)
-  if #LOG > 300 then table.remove(LOG, 1) end
-  print("[AutoFarm] " .. tostring(msg))
+local LOG_FILE = "FishItKaitun_Log.txt"
+local LOG_BUF = {}
+
+flushLog = function()
+  if #LOG_BUF == 0 then return end
+  if type(writefile) ~= "function" then LOG_BUF = {} return end
+  local existing = ""
+  pcall(function()
+    if type(isfile) == "function" and isfile(LOG_FILE) then
+      existing = readfile(LOG_FILE) or ""
+    end
+  end)
+  local text = existing .. table.concat(LOG_BUF, "\n") .. "\n"
+  if #text > 48000 then text = text:sub(#text - 36000) end
+  pcall(function() writefile(LOG_FILE, text) end)
+  LOG_BUF = {}
 end
 
+log = function(msg)
+  local line = string.format("%.2f %s", os.clock(), msg)
+  LOG[#LOG + 1] = line
+  if #LOG > 400 then table.remove(LOG, 1) end
+  print("[AutoFarm] " .. tostring(msg))
+  if CFG.debugLog then
+    LOG_BUF[#LOG_BUF + 1] = string.format("[%s %.2f] %s", os.date("%H:%M:%S"), os.clock(), tostring(msg))
+    if #LOG_BUF >= 20 then flushLog() end
+  end
+end
+
+local lastLoggedState = nil
 local function setState(st, txt)
+  if st ~= lastLoggedState then
+    lastLoggedState = st
+    log("state -> " .. tostring(st) .. (txt and (" | " .. tostring(txt)) or ""))
+  end
   stateName = st
   statusText = txt or st
 end
+
+log(string.format("boot v5.1 | placeId=%s | player=%s | writefile=%s | logFile=%s",
+  tostring(game.PlaceId), tostring(player.Name), tostring(type(writefile) == "function"), LOG_FILE))
 
 local function formatCoins(n)
   n = tonumber(n) or 0
@@ -586,7 +653,7 @@ local function pickRodTarget()
   local budget = coins - (CFG.reserveCoins or 0)
 
   if (CFG.targetRodId or 0) > 0 then
-    for _, r in ipairs(ROD_CATALOG) do
+    for _, r in ipairs(ROD_PICKER) do
       if r.id == CFG.targetRodId then
         if owned[r.id] then return nil end
         if r.price <= budget then return r end
@@ -736,179 +803,239 @@ gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = uiRoot
 
+local C = {
+  bg     = Color3.fromRGB(12, 15, 21),
+  panel  = Color3.fromRGB(20, 24, 33),
+  row    = Color3.fromRGB(27, 32, 44),
+  rowHi  = Color3.fromRGB(36, 45, 62),
+  line   = Color3.fromRGB(47, 58, 80),
+  accent = Color3.fromRGB(56, 132, 255),
+  green  = Color3.fromRGB(22, 163, 115),
+  red    = Color3.fromRGB(185, 45, 55),
+  text   = Color3.fromRGB(236, 241, 250),
+  muted  = Color3.fromRGB(139, 152, 173),
+}
+
 local function addCorner(obj, r)
   local c = Instance.new("UICorner")
-  c.CornerRadius = UDim.new(0, r or 8)
+  c.CornerRadius = UDim.new(0, r or 10)
   c.Parent = obj
   return c
 end
 
+local function addStroke(obj, color, thickness)
+  local s = Instance.new("UIStroke")
+  s.Color = color or C.line
+  s.Thickness = thickness or 1
+  s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+  s.Parent = obj
+  return s
+end
+
+local function newLabel(parent, text, size, color, bold)
+  local l = Instance.new("TextLabel")
+  l.BackgroundTransparency = 1
+  l.Text = text
+  l.TextColor3 = color or C.text
+  l.Font = bold and Enum.Font.GothamBold or Enum.Font.Gotham
+  l.TextSize = size or 12
+  l.TextXAlignment = Enum.TextXAlignment.Left
+  l.Parent = parent
+  return l
+end
+
 local function makeDraggable(handle, target)
-  local dragging, dragStart, startPos
+  local dragging, dragStart, startPos = false, nil, nil
+  local state = { moved = false }
   addConn(handle.InputBegan:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       dragging = true
+      state.moved = false
       dragStart = inp.Position
       startPos = target.Position
     end
   end))
   addConn(UserInputService.InputChanged:Connect(function(inp)
-    if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
-      local delta = inp.Position - dragStart
-      target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-    end
+    if not dragging then return end
+    if inp.UserInputType ~= Enum.UserInputType.MouseMovement and inp.UserInputType ~= Enum.UserInputType.Touch then return end
+    local delta = inp.Position - dragStart
+    if math.abs(delta.X) + math.abs(delta.Y) > 4 then state.moved = true end
+    target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
   end))
   addConn(UserInputService.InputEnded:Connect(function(inp)
     if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
       dragging = false
     end
   end))
+  return state
 end
 
+-- Floating toggle button
 local floatBtn = Instance.new("TextButton")
-floatBtn.Size = UDim2.new(0, 96, 0, 34)
-floatBtn.Position = UDim2.new(0, 14, 0.5, -17)
-floatBtn.BackgroundColor3 = Color3.fromRGB(22, 26, 35)
-floatBtn.TextColor3 = Color3.fromRGB(240, 244, 255)
+floatBtn.Size = UDim2.new(0, 52, 0, 52)
+floatBtn.Position = UDim2.new(0, 12, 0.5, -26)
+floatBtn.BackgroundColor3 = C.panel
+floatBtn.TextColor3 = C.text
 floatBtn.Font = Enum.Font.GothamBold
-floatBtn.TextSize = 13
-floatBtn.Text = "🐟 FishIt"
+floatBtn.TextSize = 24
+floatBtn.Text = "🐟"
 floatBtn.Parent = gui
-addCorner(floatBtn, 17)
-local floatStroke = Instance.new("UIStroke")
-floatStroke.Color = Color3.fromRGB(59, 130, 246)
-floatStroke.Thickness = 1.5
-floatStroke.Parent = floatBtn
-makeDraggable(floatBtn, floatBtn)
+addCorner(floatBtn, 26)
+addStroke(floatBtn, C.accent, 1.5)
+local floatDrag = makeDraggable(floatBtn, floatBtn)
 
+-- Main window
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 336, 0, 280)
-main.Position = UDim2.new(0.5, -168, 0.5, -140)
-main.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
+main.Size = UDim2.new(0, 348, 0, 432)
+main.Position = UDim2.new(0.5, -174, 0.5, -216)
+main.BackgroundColor3 = C.bg
 main.BorderSizePixel = 0
+main.ClipsDescendants = true
 main.Parent = gui
-addCorner(main, 12)
-local mainStroke = Instance.new("UIStroke")
-mainStroke.Color = Color3.fromRGB(45, 52, 68)
-mainStroke.Thickness = 1
-mainStroke.Parent = main
+addCorner(main, 14)
+addStroke(main, C.line, 1)
 
 floatBtn.MouseButton1Click:Connect(function()
+  if floatDrag.moved then floatDrag.moved = false return end
   main.Visible = not main.Visible
 end)
 
+-- Header
 local header = Instance.new("Frame")
-header.Size = UDim2.new(1, 0, 0, 36)
-header.BackgroundColor3 = Color3.fromRGB(24, 28, 36)
+header.Size = UDim2.new(1, 0, 0, 44)
+header.BackgroundColor3 = C.panel
 header.BorderSizePixel = 0
 header.Parent = main
-addCorner(header, 12)
-makeDraggable(header, main)
+addCorner(header, 14)
+
+local titleDot = Instance.new("Frame")
+titleDot.Size = UDim2.new(0, 8, 0, 8)
+titleDot.Position = UDim2.new(0, 14, 0.5, -4)
+titleDot.BackgroundColor3 = C.accent
+titleDot.BorderSizePixel = 0
+titleDot.Parent = header
+addCorner(titleDot, 4)
 
 local titleLbl = Instance.new("TextLabel")
-titleLbl.Size = UDim2.new(1, -70, 1, 0)
-titleLbl.Position = UDim2.new(0, 12, 0, 0)
+titleLbl.Size = UDim2.new(1, -96, 1, 0)
+titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun v5.0"
-titleLbl.TextColor3 = Color3.fromRGB(240, 244, 255)
+titleLbl.Text = "Fish It! Kaitun  ·  v5.1"
+titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 titleLbl.Parent = header
 
-local minBtn = Instance.new("TextButton")
-minBtn.Size = UDim2.new(0, 28, 0, 24)
-minBtn.Position = UDim2.new(1, -34, 0, 6)
-minBtn.BackgroundColor3 = Color3.fromRGB(38, 44, 58)
-minBtn.Text = "—"
-minBtn.TextColor3 = Color3.fromRGB(220, 225, 240)
-minBtn.Font = Enum.Font.GothamBold
-minBtn.TextSize = 13
-minBtn.Parent = header
-addCorner(minBtn, 6)
-minBtn.MouseButton1Click:Connect(function() main.Visible = false end)
+local function headerBtn(txt, xoff, onClick)
+  local b = Instance.new("TextButton")
+  b.Size = UDim2.new(0, 28, 0, 26)
+  b.Position = UDim2.new(1, xoff, 0.5, -13)
+  b.BackgroundColor3 = C.row
+  b.TextColor3 = C.muted
+  b.Font = Enum.Font.GothamBold
+  b.TextSize = 13
+  b.Text = txt
+  b.Parent = header
+  addCorner(b, 7)
+  b.MouseButton1Click:Connect(onClick)
+  return b
+end
+headerBtn("—", -66, function() main.Visible = false end)
+headerBtn("✕", -34, function() main.Visible = false end)
+makeDraggable(header, main)
 
+-- Tabs
+local TAB_W = 78
 local tabBar = Instance.new("Frame")
-tabBar.Size = UDim2.new(1, -16, 0, 28)
-tabBar.Position = UDim2.new(0, 8, 0, 42)
+tabBar.Size = UDim2.new(1, -20, 0, 30)
+tabBar.Position = UDim2.new(0, 10, 0, 50)
 tabBar.BackgroundTransparency = 1
 tabBar.Parent = main
 local tabLayout = Instance.new("UIListLayout")
 tabLayout.FillDirection = Enum.FillDirection.Horizontal
-tabLayout.Padding = UDim.new(0, 6)
+tabLayout.Padding = UDim.new(0, 5)
 tabLayout.Parent = tabBar
 
 local pages = {}
 local tabButtons = {}
+local selectTab
 
 local function createPage(name)
   local p = Instance.new("ScrollingFrame")
-  p.Size = UDim2.new(1, -16, 1, -84)
-  p.Position = UDim2.new(0, 8, 0, 76)
+  p.Size = UDim2.new(1, -20, 1, -92)
+  p.Position = UDim2.new(0, 10, 0, 86)
   p.BackgroundTransparency = 1
+  p.BorderSizePixel = 0
   p.ScrollBarThickness = 3
+  p.ScrollBarImageColor3 = C.line
   p.CanvasSize = UDim2.new(0, 0, 0, 0)
   p.AutomaticCanvasSize = Enum.AutomaticSize.Y
   p.Visible = false
   p.Parent = main
   local l = Instance.new("UIListLayout")
   l.Padding = UDim.new(0, 6)
+  l.SortOrder = Enum.SortOrder.LayoutOrder
   l.Parent = p
   pages[name] = p
 
   local b = Instance.new("TextButton")
-  b.Size = UDim2.new(0.32, 0, 1, 0)
-  b.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
-  b.TextColor3 = Color3.fromRGB(180, 190, 210)
+  b.Size = UDim2.new(0, TAB_W, 0, 30)
+  b.BackgroundColor3 = C.row
+  b.TextColor3 = C.muted
   b.Font = Enum.Font.GothamSemibold
   b.TextSize = 12
   b.Text = name
   b.Parent = tabBar
-  addCorner(b, 6)
+  addCorner(b, 8)
   tabButtons[name] = b
 
-  b.MouseButton1Click:Connect(function()
-    for k, pg in pairs(pages) do
-      pg.Visible = (k == name)
-      tabButtons[k].BackgroundColor3 = (k == name) and Color3.fromRGB(59, 130, 246) or Color3.fromRGB(28, 32, 42)
-      tabButtons[k].TextColor3 = (k == name) and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(180, 190, 210)
-    end
-  end)
+  b.MouseButton1Click:Connect(function() selectTab(name) end)
   return p
+end
+
+selectTab = function(name)
+  for k, pg in pairs(pages) do
+    pg.Visible = (k == name)
+    local tb = tabButtons[k]
+    tb.BackgroundColor3 = (k == name) and C.accent or C.row
+    tb.TextColor3 = (k == name) and Color3.fromRGB(255, 255, 255) or C.muted
+  end
+end
+
+local function addSection(parent, label)
+  local l = newLabel(parent, string.upper(label), 10, C.muted, true)
+  l.Size = UDim2.new(1, -4, 0, 18)
+  return l
 end
 
 local function addToggle(parent, label, defaultVal, onChange)
   local row = Instance.new("TextButton")
-  row.Size = UDim2.new(1, -4, 0, 32)
-  row.BackgroundColor3 = Color3.fromRGB(25, 29, 38)
+  row.Size = UDim2.new(1, -4, 0, 38)
+  row.BackgroundColor3 = C.row
   row.Text = ""
+  row.AutoButtonColor = false
   row.Parent = parent
-  addCorner(row, 8)
+  addCorner(row, 10)
 
-  local lbl = Instance.new("TextLabel")
-  lbl.Size = UDim2.new(1, -64, 1, 0)
-  lbl.Position = UDim2.new(0, 10, 0, 0)
-  lbl.BackgroundTransparency = 1
-  lbl.Text = label
-  lbl.TextColor3 = Color3.fromRGB(230, 235, 245)
-  lbl.Font = Enum.Font.Gotham
-  lbl.TextSize = 12
-  lbl.TextXAlignment = Enum.TextXAlignment.Left
-  lbl.Parent = row
+  local lbl = newLabel(row, label, 12, C.text, false)
+  lbl.Size = UDim2.new(1, -70, 1, 0)
+  lbl.Position = UDim2.new(0, 12, 0, 0)
 
   local pill = Instance.new("TextLabel")
-  pill.Size = UDim2.new(0, 46, 0, 20)
-  pill.Position = UDim2.new(1, -54, 0.5, -10)
+  pill.Size = UDim2.new(0, 48, 0, 22)
+  pill.Position = UDim2.new(1, -58, 0.5, -11)
   pill.Font = Enum.Font.GothamBold
-  pill.TextSize = 11
+  pill.TextSize = 10
   pill.TextColor3 = Color3.fromRGB(255, 255, 255)
   pill.Parent = row
-  addCorner(pill, 10)
+  addCorner(pill, 11)
 
   local val = defaultVal
   local function refresh()
     pill.Text = val and "ON" or "OFF"
-    pill.BackgroundColor3 = val and Color3.fromRGB(16, 185, 129) or Color3.fromRGB(75, 85, 99)
+    pill.BackgroundColor3 = val and C.green or Color3.fromRGB(64, 74, 92)
+    row.BackgroundColor3 = val and C.rowHi or C.row
   end
   refresh()
 
@@ -917,99 +1044,97 @@ local function addToggle(parent, label, defaultVal, onChange)
     refresh()
     onChange(val)
   end)
+  return row
 end
 
 local function addActionBtn(parent, label, color, onClick)
   local b = Instance.new("TextButton")
-  b.Size = UDim2.new(1, -4, 0, 32)
-  b.BackgroundColor3 = color or Color3.fromRGB(37, 99, 235)
+  b.Size = UDim2.new(1, -4, 0, 38)
+  b.BackgroundColor3 = color or C.accent
   b.TextColor3 = Color3.fromRGB(255, 255, 255)
   b.Font = Enum.Font.GothamSemibold
   b.TextSize = 12
   b.Text = label
+  b.TextXAlignment = Enum.TextXAlignment.Left
+  b.TextTruncate = Enum.TextTruncate.AtEnd
   b.Parent = parent
-  addCorner(b, 8)
+  addCorner(b, 10)
+  local pad = Instance.new("UIPadding")
+  pad.PaddingLeft = UDim.new(0, 12)
+  pad.PaddingRight = UDim.new(0, 12)
+  pad.Parent = b
   b.MouseButton1Click:Connect(onClick)
   return b
 end
 
 local pFarm = createPage("Kaitun")
+local pRods = createPage("Rods")
 local pTele = createPage("Teleport")
 local pMisc = createPage("Misc")
-tabButtons["Kaitun"].BackgroundColor3 = Color3.fromRGB(59, 130, 246)
-tabButtons["Kaitun"].TextColor3 = Color3.fromRGB(255, 255, 255)
-pFarm.Visible = true
+selectTab("Kaitun")
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -4, 0, 26)
-statusLabel.BackgroundColor3 = Color3.fromRGB(21, 24, 32)
+statusLabel.Size = UDim2.new(1, -4, 0, 30)
+statusLabel.BackgroundColor3 = C.row
 statusLabel.TextColor3 = Color3.fromRGB(147, 197, 253)
 statusLabel.Font = Enum.Font.GothamSemibold
 statusLabel.TextSize = 11
-statusLabel.Text = "[IDLE] Siap"
+statusLabel.Text = " [IDLE] Siap"
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = pFarm
-addCorner(statusLabel, 6)
+addCorner(statusLabel, 8)
 
+-- ===== Kaitun page =====
+local hudFrame, hudText, blackFrame
+addSection(pFarm, "Kontrol")
 addToggle(pFarm, "Master Kaitun", CFG.autoFarm, function(v)
   CFG.autoFarm = v
+  log("toggle Master Kaitun -> " .. tostring(v))
   setState(v and "EQUIP_BEST" or "IDLE", v and "Memulai..." or "Pause (OFF)")
   saveConfig()
 end)
-addToggle(pFarm, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.autoEquip = v; saveConfig() end)
-addToggle(pFarm, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v; saveConfig() end)
-addToggle(pFarm, "Auto-Sell saat Penuh (Coordinator)", CFG.autoSellFull, function(v) CFG.autoSellFull = v; saveConfig() end)
-addToggle(pFarm, "Keeper Lock (Favorite Mythic+)", CFG.keeperLock, function(v) CFG.keeperLock = v; saveConfig() end)
-addToggle(pFarm, "Auto-Buy Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v; saveConfig() end)
-addToggle(pFarm, "Auto-Buy Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v; saveConfig() end)
-addToggle(pFarm, "Auto-Claim Daily", CFG.autoClaimDaily, function(v) CFG.autoClaimDaily = v; saveConfig() end)
+addToggle(pFarm, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.autoEquip = v; log("autoEquip -> " .. tostring(v)); saveConfig() end)
+addToggle(pFarm, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v; log("autoWalk -> " .. tostring(v)); saveConfig() end)
+addToggle(pFarm, "Auto-Sell saat Penuh (Coordinator)", CFG.autoSellFull, function(v) CFG.autoSellFull = v; log("autoSellFull -> " .. tostring(v)); saveConfig() end)
 
+addSection(pFarm, "Kaitun")
+addToggle(pFarm, "Keeper Lock (Favorite Mythic+)", CFG.keeperLock, function(v) CFG.keeperLock = v; log("keeperLock -> " .. tostring(v)); saveConfig() end)
+addToggle(pFarm, "Auto-Buy Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v; log("autoBuyRod -> " .. tostring(v)); saveConfig() end)
+addToggle(pFarm, "Auto-Buy Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v; log("autoBuyBait -> " .. tostring(v)); saveConfig() end)
+addToggle(pFarm, "Auto-Claim Daily", CFG.autoClaimDaily, function(v) CFG.autoClaimDaily = v; log("autoClaimDaily -> " .. tostring(v)); saveConfig() end)
+
+addSection(pFarm, "Auto-Sell")
 local SELL_TIERS = { 5, 6, 7 }
-local rarityBtn = addActionBtn(pFarm, "Sell Max Rarity: ?", Color3.fromRGB(37, 99, 235), function()
+local rarityBtn = addActionBtn(pFarm, "Sell Max Rarity: ?", C.accent, function()
   local idx = 1
   for i, t in ipairs(SELL_TIERS) do if t == CFG.sellMaxRarity then idx = i end end
   local nextT = SELL_TIERS[idx % #SELL_TIERS + 1]
   CFG.sellMaxRarity = nextT
   rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[nextT] or tostring(nextT))
   applySellThreshold()
+  log("sellMaxRarity -> " .. tostring(nextT))
   saveConfig()
 end)
 rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity))
 
 local SELL_EVERY_STEPS = { 5, 10, 15, 20, 25, 30, 40, 50 }
-local sellEveryBtn = addActionBtn(pFarm, "Sell Every: ?", Color3.fromRGB(37, 99, 235), function()
+local sellEveryBtn = addActionBtn(pFarm, "Sell Every: ?", C.accent, function()
   local idx = 1
   for i, v in ipairs(SELL_EVERY_STEPS) do if v == CFG.autoSellEvery then idx = i end end
   local nextN = SELL_EVERY_STEPS[idx % #SELL_EVERY_STEPS + 1]
   CFG.autoSellEvery = nextN
   sellEveryBtn.Text = "Sell Every: " .. tostring(nextN) .. " ikan"
+  log("autoSellEvery -> " .. tostring(nextN))
   saveConfig()
 end)
 sellEveryBtn.Text = "Sell Every: " .. tostring(CFG.autoSellEvery) .. " ikan"
 
-local rodTargetBtn = addActionBtn(pFarm, "Target Rod: ?", Color3.fromRGB(37, 99, 235), function()
-  local curIdx = 0
-  for i, r in ipairs(ROD_CATALOG) do if r.id == CFG.targetRodId then curIdx = i end end
-  local nextIdx = curIdx % (#ROD_CATALOG + 1) + 1
-  if nextIdx > #ROD_CATALOG then
-    CFG.targetRodId = 0
-    rodTargetBtn.Text = "Target Rod: Auto (Best)"
-  else
-    local r = ROD_CATALOG[nextIdx]
-    CFG.targetRodId = r.id
-    rodTargetBtn.Text = string.format("Target Rod: %s (%s)", r.name, formatCoins(r.price))
-  end
-  saveConfig()
-end)
-if CFG.targetRodId == 0 then
-  rodTargetBtn.Text = "Target Rod: Auto (Best)"
-else
-  for _, r in ipairs(ROD_CATALOG) do
-    if r.id == CFG.targetRodId then
-      rodTargetBtn.Text = string.format("Target Rod: %s (%s)", r.name, formatCoins(r.price))
-    end
-  end
-end
+addSection(pFarm, "Target Rod")
+local targetRodLbl = newLabel(pFarm, "Target: Auto (Best)", 11, C.muted, false)
+targetRodLbl.Size = UDim2.new(1, -4, 0, 18)
+addActionBtn(pFarm, "🎯 Buka Pemilih Rod (tab Rods)", C.accent, function() selectTab("Rods") end)
 
+addSection(pFarm, "Aksi")
 addActionBtn(pFarm, "🚶 Jalan ke Spot Air Terdekat", Color3.fromRGB(30, 64, 175), function()
   task.spawn(function()
     needsRelocate = true
@@ -1017,9 +1142,53 @@ addActionBtn(pFarm, "🚶 Jalan ke Spot Air Terdekat", Color3.fromRGB(30, 64, 17
   end)
 end)
 
--- Teleport tab
+-- ===== Rods page =====
+addSection(pRods, "PILIH TARGET ROD AUTO-BUY")
+local rodInfoLbl = newLabel(pRods, "Target: Auto (Best)", 11, C.muted, false)
+rodInfoLbl.Size = UDim2.new(1, -4, 0, 18)
+
+local rodButtons = {}
+local function refreshRodButtons()
+  local sel = CFG.targetRodId or 0
+  for id, btn in pairs(rodButtons) do
+    local active = (id == sel)
+    btn.BackgroundColor3 = active and C.accent or C.row
+    btn.TextColor3 = active and Color3.fromRGB(255, 255, 255) or C.text
+  end
+end
+
+local function setTargetRod(id)
+  CFG.targetRodId = id or 0
+  saveConfig()
+  local nm = "Auto (Best)"
+  if CFG.targetRodId > 0 then
+    for _, r in ipairs(ROD_PICKER) do
+      if r.id == CFG.targetRodId then nm = r.name break end
+    end
+  end
+  rodInfoLbl.Text = "Target: " .. nm
+  if targetRodLbl then targetRodLbl.Text = "Target: " .. nm end
+  refreshRodButtons()
+  log("target rod -> " .. tostring(CFG.targetRodId) .. " (" .. tostring(nm) .. ")")
+end
+
+local autoRodBtn = addActionBtn(pRods, "⭐ Auto (Best) — upgrade termurah yang lebih bagus", C.accent, function() setTargetRod(0) end)
+rodButtons[0] = autoRodBtn
+for _, r in ipairs(ROD_PICKER) do
+  local txt = string.format("%s   ·   %s   ·   luck %s  click %s",
+    r.name,
+    r.price > 0 and formatCoins(r.price) or "craft/event",
+    tostring(r.luck), tostring(r.click))
+  local b = addActionBtn(pRods, txt, C.row, function() setTargetRod(r.id) end)
+  rodButtons[r.id] = b
+end
+refreshRodButtons()
+setTargetRod(CFG.targetRodId or 0)
+
+-- ===== Teleport page =====
+addSection(pTele, "SLIDE TELEPORT")
 local speedBtn
-speedBtn = addActionBtn(pTele, "Slide Speed: ?", Color3.fromRGB(37, 99, 235), function()
+speedBtn = addActionBtn(pTele, "Slide Speed: ?", C.accent, function()
   local steps = { 50, 100, 150, 200, 250, 300, 350 }
   local idx = 1
   for i, v in ipairs(steps) do if v == CFG.teleportSpeed then idx = i end end
@@ -1029,63 +1198,24 @@ speedBtn = addActionBtn(pTele, "Slide Speed: ?", Color3.fromRGB(37, 99, 235), fu
 end)
 speedBtn.Text = "Slide Speed: " .. tostring(CFG.teleportSpeed) .. " stud/s"
 
+addSection(pTele, "PULAU")
 for _, isl in ipairs(ISLANDS) do
-  addActionBtn(pTele, "🏝 " .. isl.name, Color3.fromRGB(30, 58, 138), function()
+  addActionBtn(pTele, "🏝  " .. isl.name, Color3.fromRGB(30, 58, 138), function()
+    log("teleport -> " .. isl.name)
     task.spawn(function() slideToIsland(isl) end)
   end)
 end
 
--- HUD Overlay
-local hudFrame = Instance.new("Frame")
-hudFrame.Size = UDim2.new(0, 270, 0, 112)
-hudFrame.Position = UDim2.new(0.5, -130, 0, 8)
-hudFrame.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
-hudFrame.BackgroundTransparency = 0.15
-hudFrame.Visible = CFG.hudVisible
-hudFrame.Parent = gui
-addCorner(hudFrame, 10)
-local hudStroke = Instance.new("UIStroke")
-hudStroke.Color = Color3.fromRGB(59, 130, 246)
-hudStroke.Thickness = 1
-hudStroke.Parent = hudFrame
-makeDraggable(hudFrame, hudFrame)
-
-local hudText = Instance.new("TextLabel")
-hudText.Size = UDim2.new(1, -12, 1, -8)
-hudText.Position = UDim2.new(0, 6, 0, 4)
-hudText.BackgroundTransparency = 1
-hudText.TextColor3 = Color3.fromRGB(235, 240, 250)
-hudText.Font = Enum.Font.Gotham
-hudText.TextSize = 11
-hudText.TextWrapped = true
-hudText.TextYAlignment = Enum.TextYAlignment.Top
-hudText.TextXAlignment = Enum.TextXAlignment.Left
-hudText.Text = "FishIt HUD"
-hudText.Parent = hudFrame
-
--- Black Screen AFK
-local blackFrame = Instance.new("TextButton")
-blackFrame.Size = UDim2.new(1, 0, 1, 0)
-blackFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-blackFrame.TextColor3 = Color3.fromRGB(160, 170, 185)
-blackFrame.Font = Enum.Font.GothamBold
-blackFrame.TextSize = 14
-blackFrame.Text = "CPU Saver / Black Screen AFK\n(3D Rendering OFF — Tap untuk keluar)"
-blackFrame.Visible = false
-blackFrame.ZIndex = 50
-blackFrame.Parent = gui
-blackFrame.MouseButton1Click:Connect(function()
-  CFG.blackScreen = false
-  blackFrame.Visible = false
-  pcall(function() RunService:Set3dRenderingEnabled(true) end)
-end)
-
+-- ===== Misc page =====
+addSection(pMisc, "TAMPILAN")
 addToggle(pMisc, "Status Overlay (HUD)", CFG.hudVisible, function(v)
   CFG.hudVisible = v
   hudFrame.Visible = v
   saveConfig()
 end)
-addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v; saveConfig() end)
+
+addSection(pMisc, "AFK & PERFORMA")
+addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v; log("antiAfk -> " .. tostring(v)); saveConfig() end)
 addActionBtn(pMisc, "🌑 CPU Saver / Black Screen AFK", Color3.fromRGB(31, 41, 55), function()
   CFG.blackScreen = true
   blackFrame.Visible = true
@@ -1100,12 +1230,57 @@ addActionBtn(pMisc, "⚡ FPS Boost (Low Graphics)", Color3.fromRGB(30, 58, 138),
   end)
   log("FPS Boost aktif")
 end)
+
+addSection(pMisc, "DEBUG & CONFIG")
+addToggle(pMisc, "Log ke File (FishItKaitun_Log.txt)", CFG.debugLog, function(v) CFG.debugLog = v; saveConfig() end)
 addActionBtn(pMisc, "💾 Save Config Sekarang", Color3.fromRGB(16, 185, 129), function()
   local ok = saveConfig()
   log(ok and ("config tersimpan ke " .. CONFIG_FILE) or "saveConfig tidak didukung executor")
 end)
-addActionBtn(pMisc, "🛑 Stop & Destroy GUI", Color3.fromRGB(153, 27, 27), function()
+addActionBtn(pMisc, "🛑 Stop & Destroy GUI", C.red, function()
   cleanupAll()
+end)
+
+-- HUD overlay
+hudFrame = Instance.new("Frame")
+hudFrame.Size = UDim2.new(0, 280, 0, 118)
+hudFrame.Position = UDim2.new(0.5, -140, 0, 8)
+hudFrame.BackgroundColor3 = C.bg
+hudFrame.BackgroundTransparency = 0.1
+hudFrame.Visible = CFG.hudVisible
+hudFrame.Parent = gui
+addCorner(hudFrame, 12)
+addStroke(hudFrame, C.accent, 1)
+makeDraggable(hudFrame, hudFrame)
+
+hudText = Instance.new("TextLabel")
+hudText.Size = UDim2.new(1, -16, 1, -12)
+hudText.Position = UDim2.new(0, 8, 0, 6)
+hudText.BackgroundTransparency = 1
+hudText.TextColor3 = C.text
+hudText.Font = Enum.Font.Gotham
+hudText.TextSize = 11
+hudText.TextWrapped = true
+hudText.TextYAlignment = Enum.TextYAlignment.Top
+hudText.TextXAlignment = Enum.TextXAlignment.Left
+hudText.Text = "FishIt HUD"
+hudText.Parent = hudFrame
+
+-- Black Screen AFK
+blackFrame = Instance.new("TextButton")
+blackFrame.Size = UDim2.new(1, 0, 1, 0)
+blackFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+blackFrame.TextColor3 = Color3.fromRGB(160, 170, 185)
+blackFrame.Font = Enum.Font.GothamBold
+blackFrame.TextSize = 14
+blackFrame.Text = "CPU Saver / Black Screen AFK\n(3D Rendering OFF — Tap untuk keluar)"
+blackFrame.Visible = false
+blackFrame.ZIndex = 50
+blackFrame.Parent = gui
+blackFrame.MouseButton1Click:Connect(function()
+  CFG.blackScreen = false
+  blackFrame.Visible = false
+  pcall(function() RunService:Set3dRenderingEnabled(true) end)
 end)
 
 addConn(player.Idled:Connect(function()
@@ -1130,6 +1305,13 @@ task.spawn(function()
     refreshCaughtCounter()
 
     local coinsNow = data:Get("Coins") or 0
+    if os.clock() - lastHeartbeat >= 5 then
+      lastHeartbeat = os.clock()
+      local okS, snapNow = pcall(function() return FC:GetSnapshot() end)
+      log(string.format("hb | state=%s phase=%s auto=%s coins=%s fish=%d",
+        tostring(stateName), tostring(okS and snapNow and snapNow.Phase or "?"),
+        tostring(CFG.autoFarm), formatCoins(coinsNow), curFish))
+    end
     local elapsedHr = math.max(1 / 3600, (os.clock() - sessionStartClock) / 3600)
     local coinsPerHr = math.max(0, (coinsNow - sessionStartCoins) / elapsedHr)
     local fishPerHr = stats.fishCaught / elapsedHr
@@ -1149,6 +1331,7 @@ task.spawn(function()
         TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
       )
     end
+    if #LOG_BUF > 0 then flushLog() end
     task.wait(1.0)
   end
 end)
@@ -1171,13 +1354,18 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.0 (Kaitun Progression) siap")
+  log("FishIt v5.1 (Kaitun Progression + Log) siap")
+  local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
       task.wait(0.3)
     else
       local ok, err = pcall(function()
         local snap = FC:GetSnapshot()
+        if snap.Phase ~= lastPhaseLogged then
+          log("phase " .. tostring(lastPhaseLogged) .. " -> " .. tostring(snap.Phase))
+          lastPhaseLogged = snap.Phase
+        end
 
         if snap.Phase == "Reeling" then
           setState("FISH_LOOP", "Reeling...")
@@ -1266,7 +1454,7 @@ end)
 
 return {
   started = true,
-  version = "5.0-kaitun",
+  version = "5.1-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
