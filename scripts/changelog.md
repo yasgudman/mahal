@@ -5,6 +5,22 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.0 — Kaitun Progression balik (auto-sell rarity, keeper lock, auto-buy, daily, teleport tab)
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), data live diverifikasi read-only di sesi `1797577590-736911` |
+
+- **Auto-Sell Kaitun:** `Sell Every: N ikan` (5..50, default 20) + `Sell Max Rarity` (Legendary/Mythic/SECRET → `UpdateAutoSellThreshold`), hormati `Favorited`.
+- **Keeper Lock:** auto `FavoriteItem:FireServer(uuid)` untuk ikan tier >= 6 (Mythic/SECRET).
+- **Auto-Buy Rod / Bait:** `PurchaseFishingRod:InvokeServer(id)` → `EquipItem:FireServer(uuid, "Fishing Rods")`; `PurchaseBait` → `EquipBait`. `Target Rod: Auto (Best)` atau pilih rod spesifik (katalog dari `ItemUtility:GetFishingRods()`, skip `Carbon/Ice/Midnight`), `reserveCoins`.
+- **Auto-Claim Daily:** `ClaimDailyLogin:InvokeServer()` saat `GetServerTimeNow() >= LastLogin + 86400`.
+- **Tab Teleport (balik):** daftar 17 pulau dari `Workspace["!!!! ISLAND LOCATIONS !!!!"]` + `Slide Speed` 50..350 stud/s, slide halus via Heartbeat lalu `ensureFishingSpot`.
+- **Remote path:** diambil lewat `Packages.Net:RemoteFunction/RemoteEvent(name)` (objek yang sama persis dengan controller game), **lazy** — tidak ada resolve remote saat script di-load.
+- **GUI:** tab **Kaitun** / **Teleport** / **Misc**, HUD tambah baris `Sell: x/N max <tier>`.
+
 ### v4 — Kaitun State Machine + Keeper Lock + Endgame Quest Tracker + Metrics HUD
 | | |
 |---|---|
