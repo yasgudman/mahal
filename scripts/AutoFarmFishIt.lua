@@ -115,12 +115,13 @@ table.sort(ROD_CATALOG, function(a, b)
 end)
 
 -- Katalog Bait (untuk auto-buy bait terbaik sesuai koin)
+-- Luck bait ada di Modifiers.BaseLuck (bukan field top-level).
 local BAIT_CATALOG = {}
 for _, b in ipairs(ItemUtility:GetBaits()) do
-  if type(b) == "table" and b.Data and b.Data.Id and not b.IsSkin then
+  if type(b) == "table" and b.Data and b.Data.Id and not b.IsSkin and not b.HiddenInShop then
     local price = b.Price or 0
     if price > 0 then
-      local luck = b.BaseLuck or b.Data.BaseLuck or 0
+      local luck = (b.Modifiers and b.Modifiers.BaseLuck) or 0
       BAIT_CATALOG[#BAIT_CATALOG + 1] = {
         id = b.Data.Id, name = b.Data.Name, price = price, luck = luck,
       }
