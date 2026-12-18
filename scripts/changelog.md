@@ -5,6 +5,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v2 — auto-equip rod + auto-walk ke area mancing
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), kontrak API terverifikasi read-only live — **menunggu tes live Delta** |
+
+- **Auto equip rod:** `ensureRodEquipped()` mencocokkan `EquippedItems` dengan `Inventory["Fishing Rods"]` lalu memanggil `BackpackController:ToolbarInput(slot, rodUuid, "")` (`EquipToolFromHotbar`).
+- **Auto walk ke air valid:** `ensureFishingSpot()` mengecek raycast 17.5 stud di depan (`RaycastUtility:getFilteredTargets` + `AreaUtility:ResolveFishingArea` + `ValidateFishingArea`). Jika belum menghadap air, putar 16 arah; jika jauh dari air, cari daratan terdekat dalam radius 180 stud yang menghadap air valid dan jalan memakai `PathfindingService` (fallback `Humanoid:MoveTo`).
+- **Auto relocate:** jika `FC.Core.RequestRejected` terpicu saat cast, set `needsRelocate = true` agar mencari spot baru.
+
 ### v1 — auto-farm lewat API publik Coordinator
 | | |
 |---|---|
