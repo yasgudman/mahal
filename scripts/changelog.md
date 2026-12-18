@@ -5,6 +5,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.7 — Fix log `remote` hilang + cooldown enable AutoFishing + log transisi AutoFishing
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Log v5.6 (BAC 7227)**: boot 18:42:34 → Master ON 18:42:43 → native AutoFishing → 4 cast; 2 cast berakhir `Reeling -> Recovering` (tanpa AwaitingCatch), cast ke-4 `18:43:19 Reeling -> AwaitingCatch` nyangkut ~50 dtk → kick. Tidak ada tap manual. |
+
+- **Bug log:** `local log` dideklarasi SETELAH `rem()` → di dalam rem, `log` jadi global nil → baris `remote RE:… ok -> …` nggak pernah nulis. Dipindah ke atas.
+- **Re-enable 18:43:04** (setelah AutoFishing mati sendiri) sekarang di-cooldown 8 dtk (`enableNativeAuto`), plus log `AutoFishing true -> false` transisi di HUD loop buat lihat siapa yang mematikan (game Auto module karena gerak vs server).
+- Versi 5.7.
+
 ### v5.6 — Rate-limit UpdateAutoSellThreshold (BAC 8223)
 | | |
 |---|---|
