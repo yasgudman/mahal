@@ -5,6 +5,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3.3 — Auto-Sell Every N Caught + Rarity Filter
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), kontrak `UpdateAutoSellThreshold` & `Tiers` terverifikasi read-only live |
+
+- Tambah slider **Sell Every (5–50 ikan, default 20)**: otomatis trigger `SellAllItems` setiap N ikan tertangkap.
+- Tambah selector **Sell Max Rarity** (`Common`, `Uncommon`, `Rare`, `Epic`, `Legendary`, `Mythic`): sinkron dengan `RF/UpdateAutoSellThreshold` (`1..6`).
+
 ### v3.2 — Kaitun Full Progression + Smooth Slide Teleport Slider
 | | |
 |---|---|
