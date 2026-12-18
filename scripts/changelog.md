@@ -5,6 +5,20 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3.4 — Critical Bug Fixes (Auto-Sell, Auto-Swap, Rod Ladder, Cleanup, 3D AFK)
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), 7 remote & stat rod terverifikasi live di sesi `1797576332-966192` |
+
+- **Fix Spam Auto-Sell:** hapus syarat `curFishCount >= CFG.autoSellThreshold`, murni cek `caughtSinceSell >= CFG.autoSellThreshold`.
+- **Fix Auto-Swap Rod:** `ensureRodEquipped()` cek `EquippedId == bestUuid` dan otomatis switch via `BC:ToolbarInput`.
+- **Fix Rod Ladder:** urutkan `ROD_CATALOG` berdasarkan stat score (`Luck*100 + ClickPower*500 + Resilience*2`) + blacklist rod jebakan (`Carbon Rod`, `Ice Rod`, `Midnight Rod`).
+- **Verifikasi Remote:** semua 7 remote (`RF/PurchaseFishingRod`, `RF/PurchaseBait`, `RF/SellAllItems`, `RF/UpdateAutoSellThreshold`, `RF/ClaimDailyLogin`, `RE/EquipItem`, `RE/EquipBait`) terverifikasi `OK` via `FindFirstChild`, plus log status saat startup.
+- **AFK & Cleanup:** semua `RBXScriptConnection` disimpan di `CONNS` dan di-`:Disconnect()` saat Stop; `Set3dRenderingEnabled(false/true)` di Black Screen AFK; Anti-AFK `player.Idled`.
+
 ### v3.3 — Auto-Sell Every N Caught + Rarity Filter
 | | |
 |---|---|
