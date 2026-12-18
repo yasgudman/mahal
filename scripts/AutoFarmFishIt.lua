@@ -1,5 +1,6 @@
 -- ============================================================
--- Fish It! Kaitun Full Progression + Smooth Slide Teleport + Mobile GUI
+-- Fish It! Kaitun Full Progression v4 + Mobile-Friendly GUI
+-- Blueprint: RESEARCH-Fish-It.md + fishit-survey.md + fishit-changelog.md
 --
 -- Loader:
 --   loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()
@@ -7,12 +8,14 @@
 -- Stop: getgenv().FISHAUTO_STOP = true
 -- ============================================================
 --
--- Catatan keamanan:
---   - TANPA panggilan factory Net:RemoteFunction / Net:RemoteEvent (pakai FindFirstChild)
---   - TANPA VirtualUser
---   - Teleport antar-pulau pakai Smooth Slide (kecepatan diatur lewat Slider di tab Teleport)
---   - Auto-Equip rod via BackpackController:ToolbarInput
---   - Auto-Fish & Auto-Sell via FishingController (Coordinator)
+-- State Machine:
+--   BOOT -> EQUIP_BEST -> CHECK_UPGRADE -> TELEPORT_SPOT
+--        -> FISH_LOOP -> FAVORITE_AND_SELL -> QUEST_CHECK
+--
+-- Aturan BAC:
+--   - TANPA Workspace:GetDescendants() / ReplicatedStorage:GetDescendants()
+--   - TANPA panggilan factory Net:RemoteFunction / Net:RemoteEvent (murni FindFirstChild)
+--   - Auto-Fish via FishingController (Coordinator), Auto-Equip via BackpackController
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -21,6 +24,7 @@ local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
 local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
@@ -43,10 +47,11 @@ local AreaUtility = require(ReplicatedStorage.Shared.AreaUtility)
 local RaycastUtility = require(ReplicatedStorage.Shared.RaycastUtility)
 local Constants = require(ReplicatedStorage.Shared.Constants)
 local ItemUtility = require(ReplicatedStorage.Shared.ItemUtility)
+local TierUtility = require(ReplicatedStorage.Shared.TierUtility)
 local QuestsMod = require(ReplicatedStorage.Modules.Quests)
 local data = Replion.Client:GetReplion("Data") or Replion.Client:WaitReplion("Data")
 
--- Akses remote aman via FindFirstChild (TIDAK menyentuh factory sleitnick_net)
+-- Remote lookup aman via FindFirstChild (TANPA factory sleitnick_net)
 local netMod = ReplicatedStorage:FindFirstChild("Packages")
   and ReplicatedStorage.Packages:FindFirstChild("_Index")
   and ReplicatedStorage.Packages._Index:FindFirstChild("sleitnick_net@0.2.0")
@@ -64,8 +69,12 @@ local RF_UpdateSellTier = findRemote("RF/UpdateAutoSellThreshold")
 local RF_ClaimDaily = findRemote("RF/ClaimDailyLogin")
 local RE_EquipItem = findRemote("RE/EquipItem")
 local RE_EquipBait = findRemote("RE/EquipBait")
+local RE_FavoriteItem = findRemote("RE/FavoriteItem")
 
 local CONNS = {}
+local gui = nil
+local isSliding = false
+
 local function addConn(conn)
   if conn then CONNS[#CONNS + 1] = conn end
   return conn
@@ -94,14 +103,14 @@ local RARITY_TIERS = {
   { tier = 6, name = "Mythic" },
 }
 
--- Blacklist rod jebakan (luck lebih rendah dari rod sebelumnya)
+-- Blacklist rod jebakan (sesuai RESEARCH-Fish-It.md & data live ItemUtility)
 local TRAP_RODS = {
   ["Carbon Rod"] = true,
   ["Ice Rod"] = true,
   ["Midnight Rod"] = true,
 }
 
--- Katalog Rod & Bait dari ItemUtility (Rod diurutkan berdasarkan stat score, bukan harga)
+-- Katalog Rod & Bait dari ItemUtility (diurutkan berdasarkan stat score)
 local ROD_CATALOG = {}
 local ROD_NAMES = {}
 for _, r in ipairs(ItemUtility:GetFishingRods()) do
@@ -132,23 +141,38 @@ for _, b in ipairs(ItemUtility:GetBaits()) do
       id = b.Data.Id,
       name = b.Data.Name,
       price = b.Price,
+      luck = (b.Modifiers and b.Modifiers.BaseLuck) or b.BaseLuck or 0,
     }
   end
 end
 table.sort(BAIT_CATALOG, function(a, b) return a.price < b.price end)
 
--- Daftar pulau dari Workspace["!!!! ISLAND LOCATIONS !!!!"]
+-- Daftar pulau dari Workspace["!!!! ISLAND LOCATIONS !!!!"] + Ocean dari Zones
 local ISLANDS = {}
+local islandSeen = {}
 local islandFolder = workspace:FindFirstChild("!!!! ISLAND LOCATIONS !!!!")
 if islandFolder then
   for _, c in ipairs(islandFolder:GetChildren()) do
     local p = c:IsA("BasePart") and c or c:FindFirstChildWhichIsA("BasePart", true)
-    if p then
+    if p and not islandSeen[c.Name] then
+      islandSeen[c.Name] = true
       ISLANDS[#ISLANDS + 1] = { name = c.Name, pos = p.Position }
     end
   end
-  table.sort(ISLANDS, function(a, b) return a.name < b.name end)
 end
+local zonesFolder = workspace:FindFirstChild("Zones")
+if zonesFolder then
+  for _, z in ipairs(zonesFolder:GetChildren()) do
+    if not islandSeen[z.Name] then
+      local p = z:IsA("BasePart") and z or z:FindFirstChildWhichIsA("BasePart")
+      if p then
+        islandSeen[z.Name] = true
+        ISLANDS[#ISLANDS + 1] = { name = z.Name, pos = Vector3.new(p.Position.X, p.Position.Y + p.Size.Y / 2 + 20, p.Position.Z) }
+      end
+    end
+  end
+end
+table.sort(ISLANDS, function(a, b) return a.name < b.name end)
 
 -- State & Config
 local LOG = {}
@@ -162,7 +186,9 @@ getgenv().FISHAUTO_STATS = {
   equips = 0,
   walks = 0,
   buys = 0,
+  favorites = 0,
   teleports = 0,
+  fishCaught = 0,
   errors = 0,
 }
 local stats = getgenv().FISHAUTO_STATS
@@ -173,13 +199,15 @@ local CFG = {
   autoWalk = true,
   autoBuyRod = true,
   autoBuyBait = true,
+  keeperLock = true, -- Auto-Favorite Mythic/SECRET/Shiny/Mutated sebelum sell
   autoSell = true,
   antiAfk = true,
   hudVisible = true,
   blackScreen = false,
   autoSellThreshold = 20,
-  sellRarityIdx = 3, -- 1=Common, 2=Uncommon, 3=Rare, 4=Epic, 5=Legendary, 6=Mythic
-  targetRodId = 0, -- 0 = Auto (Best Affordable), >0 = Id rod pilihan user
+  sellRarityIdx = 3, -- 1=Common .. 6=Mythic
+  targetRodId = 0, -- 0 = Auto (Best Affordable)
+  reserveCoins = 0, -- Sisakan koin cadangan saat upgrade
   slideSpeed = 150, -- stud/s untuk smooth slide teleport
 }
 
@@ -213,16 +241,18 @@ end
 
 loadConfig()
 
-local statusText = "Idle (Siap)"
+local stateName = "BOOT"
+local statusText = "Booting..."
 local needsRelocate = false
-local isSliding = false
 local caughtSinceSell = 0
 local lastFishCount = 0
 local lastAppliedSellTier = nil
 local lastNoRodLog = 0
-local lastBuyFailLog = 0
 local lastNoSpotLog = 0
+local lastBuyFailLog = 0
 local lastDailyCheck = 0
+local sessionStartClock = os.clock()
+local sessionStartCoins = data:Get("Coins") or 0
 local CAST_DIST_AUTO = 17.5
 local CLICK_DELAY = 0.19
 
@@ -232,8 +262,9 @@ local function log(msg)
   print("[Kaitun] " .. tostring(msg))
 end
 
-local function setStatus(txt)
-  statusText = txt
+local function setState(st, txt)
+  stateName = st
+  statusText = txt or st
 end
 
 local function formatCoins(n)
@@ -252,7 +283,7 @@ local function isBusyBlocked()
 end
 
 -- ============================================================
--- 1. Rod & Bait Helpers
+-- 1. Rod, Bait & Keeper Lock (Favorite Item) Helpers
 -- ============================================================
 local function getOwnedRodMap()
   local inv = data:Get("Inventory")
@@ -292,6 +323,23 @@ local function getActiveRodName()
   return (info and info.name) or (id and ("Rod #" .. tostring(id))) or "Unknown"
 end
 
+local function getNextTargetRod()
+  local byId = getOwnedRodMap()
+  if CFG.targetRodId and CFG.targetRodId > 0 then
+    for _, r in ipairs(ROD_CATALOG) do
+      if r.id == CFG.targetRodId then
+        return (not byId[r.id]) and r or nil
+      end
+    end
+    return nil
+  end
+  local bestOwnedIdx = 1
+  for i, r in ipairs(ROD_CATALOG) do
+    if byId[r.id] then bestOwnedIdx = i end
+  end
+  return ROD_CATALOG[bestOwnedIdx + 1]
+end
+
 local function findRodSlotInHotbar()
   local eqItems = data:Get("EquippedItems")
   local _, byUuid = getOwnedRodMap()
@@ -313,13 +361,12 @@ local function findRodSlotInHotbar()
   return bestSlot, bestUuid
 end
 
-local function ensureRodEquipped()
+local function stateEquipBest()
   if not CFG.autoEquip then
     return data:Get("EquippedType") == "Fishing Rods"
   end
 
   local slot, rodUuid = findRodSlotInHotbar()
-  -- Cek apakah ada rod lebih bagus di inventory yang belum masuk hotbar
   local byId = getOwnedRodMap()
   local bestOwnedUuid = nil
   for i = #ROD_CATALOG, 1, -1 do
@@ -344,9 +391,9 @@ local function ensureRodEquipped()
     return false
   end
 
+  setState("EQUIP_BEST", "Equip rod slot " .. tostring(slot))
   BC:ToolbarInput(slot, rodUuid, "")
   stats.equips = stats.equips + 1
-  log("equip/swap rod slot " .. tostring(slot))
 
   local deadline = os.clock() + 2.0
   while os.clock() < deadline and not getgenv().FISHAUTO_STOP do
@@ -358,8 +405,41 @@ local function ensureRodEquipped()
   return data:Get("EquippedType") == "Fishing Rods"
 end
 
+-- Keeper Lock: auto-favorite Mythic (>=6), SECRET (>=7), Shiny, atau Mutated sebelum SellAll
+local function runKeeperLock()
+  if not CFG.keeperLock or not RE_FavoriteItem then return end
+  local inv = data:Get("Inventory")
+  local fish = inv and inv["Fish"]
+  if type(fish) ~= "table" then return end
+
+  for _, item in ipairs(fish) do
+    if type(item) == "table" and item.UUID and not item.Favorited then
+      local keep = false
+      local meta = item.Metadata
+      if type(meta) == "table" and (meta.Shiny == true or meta.VariantId ~= nil) then
+        keep = true
+      end
+      if not keep and item.Id then
+        local okD, itemData = pcall(function() return ItemUtility:GetItemData("Fish", item.Id) end)
+        if okD and type(itemData) == "table" then
+          local prob = itemData.Probability and itemData.Probability.Chance
+          local tier = TierUtility:GetItemTier(prob, itemData.Tier)
+          if type(tier) == "number" and tier >= 6 then
+            keep = true
+          end
+        end
+      end
+      if keep then
+        pcall(function() RE_FavoriteItem:FireServer(item.UUID) end)
+        stats.favorites = stats.favorites + 1
+        task.wait(0.05)
+      end
+    end
+  end
+end
+
 -- ============================================================
--- 2. Fishing Spot & Pathfinding + Smooth Slide Island Travel
+-- 2. Fishing Spot & Pathfinding + Smooth Slide Travel
 -- ============================================================
 local function makeFishRayParams()
   local p = RaycastParams.new()
@@ -459,7 +539,6 @@ local function ensureFishingSpot()
       if canFishFrom(hrp.Position, dir, fishParams) then
         turnTowardByWalk(hum, hrp, dir, char)
         task.wait(0.15)
-        log("putar arah ke air")
         return true
       end
     end
@@ -500,7 +579,7 @@ local function ensureFishingSpot()
 
   needsRelocate = false
   stats.walks = stats.walks + 1
-  setStatus("Jalan ke spot mancing...")
+  setState("TELEPORT_SPOT", "Jalan ke spot air...")
   walkPath(hum, hrp, bestStand)
   if getgenv().FISHAUTO_STOP then return false end
 
@@ -509,7 +588,6 @@ local function ensureFishingSpot()
   return canFishFrom(hrp.Position, hrp.CFrame.LookVector, fishParams)
 end
 
--- Smooth slide ke posisi target pada kecepatan CFG.slideSpeed (stud/s)
 local function slideToPosition(hum, hrp, goalPos)
   local startPos = hrp.Position
   local dist = (goalPos - startPos).Magnitude
@@ -573,19 +651,16 @@ local function slideToIsland(islandName)
 
   isSliding = true
   stats.teleports = stats.teleports + 1
-  setStatus(string.format("Slide (%d st/s) -> %s", CFG.slideSpeed, islandName))
+  setState("TELEPORT_SPOT", string.format("Slide (%d st/s) -> %s", CFG.slideSpeed, islandName))
 
   local cruiseY = math.max(hrp.Position.Y + 40, targetPos.Y + 20, 180)
-  -- 1. Naik ke ketinggian jelajah
   slideToPosition(hum, hrp, Vector3.new(hrp.Position.X, cruiseY, hrp.Position.Z))
-  -- 2. Slide horizontal ke atas pulau target
   if isSliding and not getgenv().FISHAUTO_STOP then
     slideToPosition(hum, hrp, Vector3.new(targetPos.X, cruiseY, targetPos.Z))
   end
 
-  -- 3. Cari daratan solid di bawah koordinat pulau lalu turun smooth
   if isSliding and not getgenv().FISHAUTO_STOP then
-    task.wait(0.2)
+    task.wait(0.25)
     local groundHit = getGroundAt(targetPos, cruiseY + 20, char, 500)
     if not groundHit then
       for _, r in ipairs({ 15, 30, 50, 75, 100 }) do
@@ -611,7 +686,7 @@ local function slideToIsland(islandName)
 end
 
 -- ============================================================
--- 3. Kaitun Progression (Daily, Sell, Buy Rod/Bait, Quest)
+-- 3. State Machine Steps: CHECK_UPGRADE, FAVORITE & SELL, QUEST_CHECK
 -- ============================================================
 local function checkDailyLogin()
   if os.clock() - lastDailyCheck < 60 then return end
@@ -626,42 +701,27 @@ local function checkDailyLogin()
   end
 end
 
-local function getActiveQuestSummary()
-  local qData = data:Get("Quests")
-  if type(qData) ~= "table" or type(qData.Mainline) ~= "table" then
-    return "None"
-  end
-  for qName, qState in pairs(qData.Mainline) do
-    local def = QuestsMod and QuestsMod.Mainline and QuestsMod.Mainline[qName]
-    local objIdx = qState.CurrentObj or 1
-    local objDef = def and def.Objectives and def.Objectives[objIdx]
-    local objProg = qState.Objectives and qState.Objectives[objIdx] and qState.Objectives[objIdx].Progress or 0
-    local goal = objDef and objDef.Goal or "?"
-    return string.format("%s (%s/%s)", qName, tostring(objProg), tostring(goal))
-  end
-  return "Completed"
-end
-
-local function runProgressionStep()
-  checkDailyLogin()
-
-  -- Update counter ikan tertangkap dari perubahan Inventory.Fish
+local function stateFavoriteAndSell()
   local inv = data:Get("Inventory")
   local fish = inv and inv["Fish"]
   local curFishCount = type(fish) == "table" and #fish or 0
   if curFishCount > lastFishCount then
-    caughtSinceSell = caughtSinceSell + (curFishCount - lastFishCount)
+    local diff = curFishCount - lastFishCount
+    caughtSinceSell = caughtSinceSell + diff
+    stats.fishCaught = stats.fishCaught + diff
   end
   lastFishCount = curFishCount
 
-  -- Auto-Sell hanya berdasarkan caughtSinceSell (anti-spam jika ada ikan high-rarity yang tersisa)
   if CFG.autoSell and RF_SellAll and caughtSinceSell >= CFG.autoSellThreshold then
+    setState("FAVORITE_SELL", "Keeper Lock + Auto-Sell...")
+    runKeeperLock()
+
     local tierInfo = RARITY_TIERS[CFG.sellRarityIdx] or RARITY_TIERS[1]
     if RF_UpdateSellTier and lastAppliedSellTier ~= tierInfo.tier then
       pcall(function() RF_UpdateSellTier:InvokeServer(tierInfo.tier) end)
       lastAppliedSellTier = tierInfo.tier
     end
-    setStatus(string.format("Auto-Sell (<=%s)...", tierInfo.name))
+
     local ok = pcall(function() RF_SellAll:InvokeServer() end)
     if ok then
       stats.sells = stats.sells + 1
@@ -672,10 +732,14 @@ local function runProgressionStep()
       task.wait(0.3)
     end
   end
+end
 
+local function stateCheckUpgrade()
+  checkDailyLogin()
   local coins = data:Get("Coins") or 0
+  local spendable = math.max(0, coins - (CFG.reserveCoins or 0))
 
-  -- Auto-Buy & Equip Rod (Auto Best atau Target Rod pilihan user)
+  -- Auto-Buy Rod (curated ladder atau Target Rod pilihan user)
   if CFG.autoBuyRod and RF_PurchaseRod then
     local byId = getOwnedRodMap()
     local target = nil
@@ -683,7 +747,7 @@ local function runProgressionStep()
     if CFG.targetRodId and CFG.targetRodId > 0 then
       for _, r in ipairs(ROD_CATALOG) do
         if r.id == CFG.targetRodId then
-          if not byId[r.id] and coins >= r.price then
+          if not byId[r.id] and spendable >= r.price then
             target = r
           end
           break
@@ -695,7 +759,7 @@ local function runProgressionStep()
         if byId[r.id] then bestOwnedIdx = i end
       end
       for i = #ROD_CATALOG, bestOwnedIdx + 1, -1 do
-        if coins >= ROD_CATALOG[i].price then
+        if spendable >= ROD_CATALOG[i].price then
           target = ROD_CATALOG[i]
           break
         end
@@ -703,7 +767,7 @@ local function runProgressionStep()
     end
 
     if target then
-      setStatus("Beli Rod: " .. target.name)
+      setState("CHECK_UPGRADE", "Beli Rod: " .. target.name)
       local ok, res, uuid = pcall(function() return RF_PurchaseRod:InvokeServer(target.id) end)
       if ok and res then
         stats.buys = stats.buys + 1
@@ -713,6 +777,7 @@ local function runProgressionStep()
         end
         task.wait(0.3)
         coins = data:Get("Coins") or 0
+        spendable = math.max(0, coins - (CFG.reserveCoins or 0))
       elseif os.clock() - lastBuyFailLog > 5 then
         lastBuyFailLog = os.clock()
         log(string.format("gagal beli rod %s: ok=%s res=%s err=%s", target.name, tostring(ok), tostring(res), tostring(uuid)))
@@ -720,7 +785,7 @@ local function runProgressionStep()
     end
   end
 
-  -- Auto-Buy & Equip Bait terbaik sesuai koin
+  -- Auto-Buy Bait
   if CFG.autoBuyBait and RF_PurchaseBait then
     local ownedBaits = getOwnedBaitSet()
     local eqBaitId = data:Get("EquippedBaitId") or 1
@@ -730,8 +795,8 @@ local function runProgressionStep()
     end
     for i = #BAIT_CATALOG, bestOwnedIdx + 1, -1 do
       local target = BAIT_CATALOG[i]
-      if coins >= target.price then
-        setStatus("Beli Bait: " .. target.name)
+      if spendable >= target.price then
+        setState("CHECK_UPGRADE", "Beli Bait: " .. target.name)
         local ok, res = pcall(function() return RF_PurchaseBait:InvokeServer(target.id) end)
         if ok and res then
           stats.buys = stats.buys + 1
@@ -747,10 +812,39 @@ local function runProgressionStep()
   end
 end
 
+local function getQuestProgressSummary()
+  local qData = data:Get("Quests")
+  if type(qData) ~= "table" or type(qData.Mainline) ~= "table" then
+    return "None"
+  end
+  -- Prioritaskan tampilan Deep Sea / Element / Diamond Quest jika aktif
+  local priority = { "Deep Sea Quest", "Element Quest", "Diamond Researcher" }
+  for _, qName in ipairs(priority) do
+    local qState = qData.Mainline[qName]
+    if qState then
+      local def = QuestsMod.Mainline and QuestsMod.Mainline[qName]
+      local objIdx = qState.CurrentObj or 1
+      local objDef = def and def.Objectives and def.Objectives[objIdx]
+      local objProg = qState.Objectives and qState.Objectives[objIdx] and qState.Objectives[objIdx].Progress or 0
+      local goal = objDef and objDef.Goal or "?"
+      return string.format("%s: %s/%s", qName, tostring(objProg), tostring(goal))
+    end
+  end
+  for qName, qState in pairs(qData.Mainline) do
+    local def = QuestsMod.Mainline and QuestsMod.Mainline[qName]
+    local objIdx = qState.CurrentObj or 1
+    local objDef = def and def.Objectives and def.Objectives[objIdx]
+    local objProg = qState.Objectives and qState.Objectives[objIdx] and qState.Objectives[objIdx].Progress or 0
+    local goal = objDef and objDef.Goal or "?"
+    return string.format("%s (%s/%s)", qName, tostring(objProg), tostring(goal))
+  end
+  return "Completed"
+end
+
 -- ============================================================
--- 4. Mobile-Friendly GUI + Slider + HUD Overlay
+-- 4. Mobile-Friendly Dark GUI + Kaitun Status Overlay
 -- ============================================================
-local gui = Instance.new("ScreenGui")
+gui = Instance.new("ScreenGui")
 gui.Name = "FishItKaitunUI"
 gui.ResetOnSpawn = false
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
@@ -804,8 +898,8 @@ makeDraggable(floatBtn, floatBtn)
 
 -- Main Panel
 local main = Instance.new("Frame")
-main.Size = UDim2.new(0, 340, 0, 295)
-main.Position = UDim2.new(0.5, -170, 0.5, -147)
+main.Size = UDim2.new(0, 340, 0, 300)
+main.Position = UDim2.new(0.5, -170, 0.5, -150)
 main.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
 main.BorderSizePixel = 0
 main.Parent = gui
@@ -832,7 +926,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -70, 1, 0)
 titleLbl.Position = UDim2.new(0, 12, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun"
+titleLbl.Text = "Fish It! Kaitun v4"
 titleLbl.TextColor3 = Color3.fromRGB(240, 244, 255)
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -984,7 +1078,7 @@ local function addSlider(parent, label, unit, minVal, maxVal, defaultVal, onChan
   addCorner(track, 6)
 
   local fill = Instance.new("Frame")
-  local ratio0 = (defaultVal - minVal) / (maxVal - minVal)
+  local ratio0 = math.clamp((defaultVal - minVal) / math.max(1, maxVal - minVal), 0, 1)
   fill.Size = UDim2.new(ratio0, 0, 1, 0)
   fill.BackgroundColor3 = Color3.fromRGB(59, 130, 246)
   fill.BorderSizePixel = 0
@@ -1032,18 +1126,18 @@ statusLabel.BackgroundColor3 = Color3.fromRGB(21, 24, 32)
 statusLabel.TextColor3 = Color3.fromRGB(147, 197, 253)
 statusLabel.Font = Enum.Font.GothamSemibold
 statusLabel.TextSize = 11
-statusLabel.Text = "Status: Idle"
+statusLabel.Text = "State: BOOT"
 statusLabel.Parent = pKaitun
 addCorner(statusLabel, 6)
 
 addToggle(pKaitun, "Master Kaitun Auto-Farm", CFG.kaitunEnabled, function(v)
   CFG.kaitunEnabled = v
-  setStatus(v and "Memulai Kaitun..." or "Pause (OFF)")
+  setState(v and "EQUIP_BEST" or "IDLE", v and "Memulai Kaitun..." or "Pause (OFF)")
   saveConfig()
 end)
-addToggle(pKaitun, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.autoEquip = v; saveConfig() end)
+addToggle(pKaitun, "Auto-Equip Best Rod", CFG.autoEquip, function(v) CFG.autoEquip = v; saveConfig() end)
 addToggle(pKaitun, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v; saveConfig() end)
-addToggle(pKaitun, "Auto-Buy & Equip Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v; saveConfig() end)
+addToggle(pKaitun, "Auto-Buy Rod (Curated)", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v; saveConfig() end)
 
 local function getTargetRodLabel()
   if not CFG.targetRodId or CFG.targetRodId == 0 then
@@ -1073,12 +1167,18 @@ targetRodBtn = addActionBtn(pKaitun, getTargetRodLabel(), Color3.fromRGB(30, 64,
   saveConfig()
 end)
 
+addSlider(pKaitun, "Reserve Coins", "coins", 0, 50000, CFG.reserveCoins, function(val)
+  CFG.reserveCoins = val
+  saveConfig()
+end)
 addToggle(pKaitun, "Auto-Buy & Equip Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v; saveConfig() end)
+addToggle(pKaitun, "Keeper Lock (Auto-Fav Mythic+)", CFG.keeperLock, function(v) CFG.keeperLock = v; saveConfig() end)
 addToggle(pKaitun, "Auto-Sell Every N Caught", CFG.autoSell, function(v) CFG.autoSell = v; saveConfig() end)
 addSlider(pKaitun, "Sell Every", "ikan", 5, 50, CFG.autoSellThreshold, function(val)
   CFG.autoSellThreshold = val
   saveConfig()
 end)
+
 local rarityBtn
 rarityBtn = addActionBtn(pKaitun, "🐟 Sell Max Rarity: " .. RARITY_TIERS[CFG.sellRarityIdx].name, Color3.fromRGB(30, 64, 175), function()
   CFG.sellRarityIdx = (CFG.sellRarityIdx % #RARITY_TIERS) + 1
@@ -1093,14 +1193,14 @@ rarityBtn = addActionBtn(pKaitun, "🐟 Sell Max Rarity: " .. RARITY_TIERS[CFG.s
   end
 end)
 
--- Teleport Tab Controls (dengan Slide Speed Slider)
+-- Teleport Tab Controls
 addSlider(pTeleport, "Slide Speed", "stud/s", 50, 350, CFG.slideSpeed, function(val)
   CFG.slideSpeed = val
   saveConfig()
 end)
 addActionBtn(pTeleport, "⛔ Cancel Slide", Color3.fromRGB(153, 27, 27), function()
   isSliding = false
-  setStatus("Slide dibatalkan")
+  setState("IDLE", "Slide dibatalkan")
 end)
 for _, isl in ipairs(ISLANDS) do
   addActionBtn(pTeleport, "🏝️ " .. isl.name, Color3.fromRGB(30, 41, 59), function()
@@ -1108,10 +1208,10 @@ for _, isl in ipairs(ISLANDS) do
   end)
 end
 
--- HUD Overlay
+-- Kaitun Status Overlay (HUD)
 local hudFrame = Instance.new("Frame")
-hudFrame.Size = UDim2.new(0, 250, 0, 86)
-hudFrame.Position = UDim2.new(0.5, -125, 0, 8)
+hudFrame.Size = UDim2.new(0, 270, 0, 104)
+hudFrame.Position = UDim2.new(0.5, -135, 0, 8)
 hudFrame.BackgroundColor3 = Color3.fromRGB(17, 19, 24)
 hudFrame.BackgroundTransparency = 0.15
 hudFrame.Visible = CFG.hudVisible
@@ -1133,17 +1233,17 @@ hudText.TextSize = 11
 hudText.TextWrapped = true
 hudText.TextYAlignment = Enum.TextYAlignment.Top
 hudText.TextXAlignment = Enum.TextXAlignment.Left
-hudText.Text = "Kaitun HUD"
+hudText.Text = "Kaitun Overlay"
 hudText.Parent = hudFrame
 
--- Black Screen AFK
+-- Black Screen AFK (CPU Saver / Disable 3D)
 local blackFrame = Instance.new("TextButton")
 blackFrame.Size = UDim2.new(1, 0, 1, 0)
 blackFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
 blackFrame.TextColor3 = Color3.fromRGB(160, 170, 185)
 blackFrame.Font = Enum.Font.GothamBold
 blackFrame.TextSize = 14
-blackFrame.Text = "AFK Black Screen Mode\n(Tap layar untuk keluar)"
+blackFrame.Text = "CPU Saver / Black Screen AFK\n(3D Rendering OFF — Tap untuk keluar)"
 blackFrame.Visible = false
 blackFrame.ZIndex = 50
 blackFrame.Parent = gui
@@ -1154,17 +1254,13 @@ blackFrame.MouseButton1Click:Connect(function()
 end)
 
 -- Misc Tab Controls
-addToggle(pMisc, "Kaitun HUD Overlay", CFG.hudVisible, function(v)
+addToggle(pMisc, "Kaitun Status Overlay", CFG.hudVisible, function(v)
   CFG.hudVisible = v
   hudFrame.Visible = v
   saveConfig()
 end)
 addToggle(pMisc, "Anti-AFK (20m Idle)", CFG.antiAfk, function(v) CFG.antiAfk = v; saveConfig() end)
-addActionBtn(pMisc, "💾 Save Config Sekarang", Color3.fromRGB(16, 185, 129), function()
-  local ok = saveConfig()
-  log(ok and ("config tersimpan ke " .. CONFIG_FILE) or "saveConfig tidak didukung executor")
-end)
-addActionBtn(pMisc, "🌑 Black Screen AFK Mode", Color3.fromRGB(31, 41, 55), function()
+addActionBtn(pMisc, "🌑 CPU Saver / Black Screen AFK", Color3.fromRGB(31, 41, 55), function()
   CFG.blackScreen = true
   blackFrame.Visible = true
   pcall(function() RunService:Set3dRenderingEnabled(false) end)
@@ -1178,12 +1274,15 @@ addActionBtn(pMisc, "⚡ FPS Boost (Low Graphics)", Color3.fromRGB(30, 58, 138),
   end)
   log("FPS Boost aktif")
 end)
+addActionBtn(pMisc, "💾 Save Config Sekarang", Color3.fromRGB(16, 185, 129), function()
+  local ok = saveConfig()
+  log(ok and ("config tersimpan ke " .. CONFIG_FILE) or "saveConfig tidak didukung executor")
+end)
 addActionBtn(pMisc, "🛑 Stop & Destroy GUI", Color3.fromRGB(153, 27, 27), function()
   cleanupAll()
 end)
 
--- Anti-AFK Listener (VirtualUser hanya saat Idled, dibersihkan lewat CONNS)
-local VirtualUser = game:GetService("VirtualUser")
+-- Anti-AFK Listener
 addConn(player.Idled:Connect(function()
   if CFG.antiAfk then
     pcall(function()
@@ -1193,26 +1292,36 @@ addConn(player.Idled:Connect(function()
   end
 end))
 
--- HUD Refresh Loop
+-- HUD Overlay Refresh Loop (Target Rod, Coins, Coins/hr, Fish/hr, Quest Progress)
 task.spawn(function()
   while not getgenv().FISHAUTO_STOP and gui.Parent do
-    local coins = formatCoins(data:Get("Coins") or 0)
+    local coinsNow = data:Get("Coins") or 0
+    local elapsedHr = math.max(1 / 3600, (os.clock() - sessionStartClock) / 3600)
+    local coinsPerHr = math.max(0, (coinsNow - sessionStartCoins) / elapsedHr)
+    local fishPerHr = stats.fishCaught / elapsedHr
+
+    local nextRod = getNextTargetRod()
+    local targetStr = nextRod and string.format("%s (%s)", nextRod.name, formatCoins(nextRod.price)) or "Max/Owned"
     local rodName = getActiveRodName()
     local loc = tostring(player:GetAttribute("LocationName") or "?")
-    local qStr = getActiveQuestSummary()
-    statusLabel.Text = "Status: " .. statusText
+    local qStr = getQuestProgressSummary()
+
+    statusLabel.Text = string.format("[%s] %s", stateName, statusText)
     if CFG.hudVisible then
       hudText.Text = string.format(
-        "Status: %s\nCoins: %s | Rod: %s\nPulau: %s\nQuest: %s",
-        statusText, coins, rodName, loc, qStr
+        "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s -> %s\nPulau: %s\nQuest: %s",
+        stateName, statusText,
+        formatCoins(coinsNow), formatCoins(coinsPerHr),
+        stats.fishCaught, fishPerHr,
+        rodName, targetStr, loc, qStr
       )
     end
-    task.wait(0.8)
+    task.wait(1.0)
   end
 end)
 
 -- ============================================================
--- 5. Main Kaitun Auto-Farm Loop
+-- 5. Main Kaitun State Machine Loop
 -- ============================================================
 local function guard()
   if getgenv().FISHAUTO_STOP or not CFG.kaitunEnabled or isSliding then return false end
@@ -1229,17 +1338,19 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
+  setState("BOOT", "Siap")
   log(string.format(
-    "remotes: BuyRod=%s BuyBait=%s SellAll=%s SellTier=%s Daily=%s EqItem=%s EqBait=%s",
+    "remotes: BuyRod=%s BuyBait=%s SellAll=%s SellTier=%s Daily=%s EqItem=%s EqBait=%s Fav=%s",
     RF_PurchaseRod and "OK" or "NIL",
     RF_PurchaseBait and "OK" or "NIL",
     RF_SellAll and "OK" or "NIL",
     RF_UpdateSellTier and "OK" or "NIL",
     RF_ClaimDaily and "OK" or "NIL",
     RE_EquipItem and "OK" or "NIL",
-    RE_EquipBait and "OK" or "NIL"
+    RE_EquipBait and "OK" or "NIL",
+    RE_FavoriteItem and "OK" or "NIL"
   ))
-  log("Kaitun UI siap (Slide Speed " .. tostring(CFG.slideSpeed) .. ")")
+
   while not getgenv().FISHAUTO_STOP do
     if not CFG.kaitunEnabled or isSliding then
       task.wait(0.3)
@@ -1248,7 +1359,7 @@ task.spawn(function()
         local snap = FC:GetSnapshot()
 
         if snap.Phase == "Reeling" then
-          setStatus("Reeling...")
+          setState("FISH_LOOP", "Reeling...")
           local notBefore = (snap.InputSource ~= "Auto" or not snap.ActivatedAt)
             and 0 or (snap.ActivatedAt + 0.5)
           if os.clock() >= notBefore then
@@ -1265,28 +1376,35 @@ task.spawn(function()
         end
 
         if isBusyBlocked() then
-          setStatus("Menunggu cutscene/trade...")
+          setState("IDLE", "Menunggu cutscene/trade...")
           task.wait(0.5)
           return
         end
 
-        runProgressionStep()
+        -- State: FAVORITE & SELL_CHECK
+        stateFavoriteAndSell()
 
-        if not ensureRodEquipped() then
-          setStatus("Menunggu rod...")
+        -- State: CHECK_UPGRADE
+        stateCheckUpgrade()
+
+        -- State: EQUIP_BEST
+        if not stateEquipBest() then
+          setState("EQUIP_BEST", "Menunggu rod...")
           task.wait(0.5)
           return
         end
 
+        -- State: TELEPORT_SPOT / WALK_SPOT
         if not ensureFishingSpot() then
-          setStatus("Mencari air...")
+          setState("TELEPORT_SPOT", "Mencari spot air...")
           task.wait(1.0)
           return
         end
 
+        -- State: FISH_LOOP
         local av = FC:GetAvailability()
         if av.Ready then
-          setStatus("Fishing (Auto-Cast)")
+          setState("FISH_LOOP", "Auto-Cast")
           task.wait(0.25)
           if FC:PrepareAuto(guard) then
             local cam = workspace.CurrentCamera
@@ -1299,10 +1417,11 @@ task.spawn(function()
         end
 
         if av.Reason == "Inventory" and CFG.autoSell then
-          setStatus("Inventory penuh -> Sell All")
+          setState("FAVORITE_SELL", "Inventory penuh -> Sell All")
+          runKeeperLock()
           if FC:NoInventorySpace(guard) then
             stats.sells = stats.sells + 1
-            log("sell-all (NoInventorySpace)")
+            caughtSinceSell = 0
           end
           task.wait(0.5)
           return
@@ -1325,10 +1444,10 @@ end)
 
 return {
   started = true,
+  version = 4,
   gui = "FishItKaitunUI",
   rods = #ROD_CATALOG,
   baits = #BAIT_CATALOG,
   islands = #ISLANDS,
-  slideSpeed = CFG.slideSpeed,
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
