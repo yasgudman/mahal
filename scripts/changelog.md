@@ -5,6 +5,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3 — Kaitun Full Progression + Mobile-Friendly GUI
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), kontrak API/katalog terverifikasi read-only live — **siap tes live Delta** |
+
+- **Kaitun Progression Engine:** Auto-Claim Daily Login (`ClaimDailyLogin`), Auto-Sell (`SellAllItems`), Auto-Buy & Equip Rod/Bait terbaik sesuai koin (`PurchaseFishingRod`, `PurchaseBait`, `EquipItem`, `EquipBait`), Quest tracker (`Quests.Mainline`), Auto-Equip hotbar (`BackpackController:ToolbarInput`), Auto-Walk spot air valid (`ensureFishingSpot`), dan Auto-Fish via `Coordinator`.
+- **Island Teleport:** 17 pulau dari `Workspace["!!!! ISLAND LOCATIONS !!!!"]` + raycast daratan solid agar tidak nyangkut.
+- **Mobile Dark GUI:** Singleton cleanup (`gethui()` / `CoreGui`), floating draggable button, tab **Kaitun**, **Teleport**, **Misc** (HUD Overlay, Anti-AFK, Black Screen AFK mode, FPS Boost).
+
 ### v2 — auto-equip rod + auto-walk ke area mancing
 | | |
 |---|---|
