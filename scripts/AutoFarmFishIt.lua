@@ -289,7 +289,7 @@ log = function(msg)
   print("[AutoFarm] " .. tostring(msg))
   if CFG.debugLog then
     LOG_BUF[#LOG_BUF + 1] = string.format("[%s %.2f] %s", os.date("%H:%M:%S"), os.clock(), tostring(msg))
-    if #LOG_BUF >= 20 then flushLog() end
+    flushLog()
   end
 end
 
@@ -620,6 +620,7 @@ local function doSellAll(reason)
   local rf = rem("RF", "SellAllItems")
   if not rf then return false end
   local ok, res = pcall(function() return rf:InvokeServer() end)
+  log("SellAllItems invoke | ok=" .. tostring(ok) .. " | res=" .. tostring(res))
   if ok then
     stats.sells = stats.sells + 1
     caughtSinceSell = 0
@@ -630,10 +631,27 @@ local function doSellAll(reason)
   return false
 end
 
+local function waitIdle(timeoutSec)
+  local t0 = os.clock()
+  while os.clock() - t0 < (timeoutSec or 10) do
+    if getgenv().FISHAUTO_STOP then return false end
+    local ok, snap = pcall(function() return FC:GetSnapshot() end)
+    if ok and snap and snap.Phase == "Idle" then return true end
+    task.wait(0.2)
+  end
+  return false
+end
+
 local function applySellThreshold()
   local rf = rem("RF", "UpdateAutoSellThreshold")
   if not rf then return end
-  pcall(function() rf:InvokeServer(CFG.sellMaxRarity) end)
+  task.spawn(function()
+    local idle = waitIdle(10)
+    log("threshold invoke start | idle=" .. tostring(idle) .. " | tier=" .. tostring(CFG.sellMaxRarity))
+    local ok, res = pcall(function() return rf:InvokeServer(CFG.sellMaxRarity) end)
+    log("threshold invoke done | ok=" .. tostring(ok) .. " | res=" .. tostring(res)
+      .. " | data.AutoSellThreshold=" .. tostring(data:Get("AutoSellThreshold")))
+  end)
 end
 
 local function getOwnedRodIds()
@@ -921,7 +939,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.2"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.3"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1294,46 +1312,59 @@ addConn(player.Idled:Connect(function()
   end
 end))
 
--- HUD Refresh Loop
+-- HUD Refresh Loop (dibungkus pcall: kalau error, dicatat ke log + tetap jalan)
 task.spawn(function()
   while not getgenv().FISHAUTO_STOP and gui.Parent do
-    local inv = data:Get("Inventory")
-    local fish = inv and inv["Fish"]
-    local curFish = type(fish) == "table" and #fish or 0
-    if curFish > lastFishCount then
-      stats.fishCaught = stats.fishCaught + (curFish - lastFishCount)
-    end
-    lastFishCount = curFish
-    refreshCaughtCounter()
+    local okLoop, errLoop = pcall(function()
+      local inv = data:Get("Inventory")
+      local fish = inv and inv["Fish"]
+      local curFish = type(fish) == "table" and #fish or 0
+      if curFish > lastFishCount then
+        stats.fishCaught = stats.fishCaught + (curFish - lastFishCount)
+      end
+      lastFishCount = curFish
+      refreshCaughtCounter()
 
-    local coinsNow = data:Get("Coins") or 0
-    if os.clock() - lastHeartbeat >= 5 then
-      lastHeartbeat = os.clock()
-      local okS, snapNow = pcall(function() return FC:GetSnapshot() end)
-      log(string.format("hb | state=%s phase=%s auto=%s coins=%s fish=%d",
-        tostring(stateName), tostring(okS and snapNow and snapNow.Phase or "?"),
-        tostring(CFG.autoFarm), formatCoins(coinsNow), curFish))
-    end
-    local elapsedHr = math.max(1 / 3600, (os.clock() - sessionStartClock) / 3600)
-    local coinsPerHr = math.max(0, (coinsNow - sessionStartCoins) / elapsedHr)
-    local fishPerHr = stats.fishCaught / elapsedHr
-    local rodName = getActiveRodName()
-    local loc = tostring(player:GetAttribute("LocationName") or "?")
-    local qStr = getQuestProgressSummary()
+      local coinsNow = data:Get("Coins") or 0
+      if os.clock() - lastHeartbeat >= 5 then
+        lastHeartbeat = os.clock()
+        local okS, snapNow = pcall(function() return FC:GetSnapshot() end)
+        log(string.format("hb | state=%s phase=%s auto=%s coins=%s fish=%d",
+          tostring(stateName), tostring(okS and snapNow and snapNow.Phase or "?"),
+          tostring(CFG.autoFarm), formatCoins(coinsNow), curFish))
+      end
+      local elapsedHr = math.max(1 / 3600, (os.clock() - sessionStartClock) / 3600)
+      local coinsPerHr = math.max(0, (coinsNow - sessionStartCoins) / elapsedHr)
+      local fishPerHr = stats.fishCaught / elapsedHr
+      local rodName = getActiveRodName()
+      local loc = tostring(player:GetAttribute("LocationName") or "?")
+      local qStr = getQuestProgressSummary()
 
-    statusLabel.Text = string.format("[%s] %s", stateName, statusText)
-    if CFG.hudVisible then
-      hudText.Text = string.format(
-        "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s | Pulau: %s\nQuest: %s\nSell: %d/%d max %s",
-        stateName, statusText,
-        formatCoins(coinsNow), formatCoins(coinsPerHr),
-        stats.fishCaught, fishPerHr,
-        rodName, loc, qStr,
-        caughtSinceSell, CFG.autoSellEvery or 0,
-        TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
-      )
+      statusLabel.Text = string.format("[%s] %s", stateName, statusText)
+      if CFG.hudVisible then
+        hudText.Text = string.format(
+          "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s | Pulau: %s\nQuest: %s\nSell: %d/%d max %s",
+          stateName, statusText,
+          formatCoins(coinsNow), formatCoins(coinsPerHr),
+          stats.fishCaught, fishPerHr,
+          rodName, loc, qStr,
+          caughtSinceSell, CFG.autoSellEvery or 0,
+          TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
+        )
+      end
+      if #LOG_BUF > 0 then flushLog() end
+    end)
+    if not okLoop then
+      pcall(function()
+        local msg = "[HUD-ERR] " .. tostring(errLoop)
+        print(msg)
+        local prev = ""
+        if type(isfile) == "function" and isfile(LOG_FILE) then prev = readfile(LOG_FILE) or "" end
+        if type(writefile) == "function" then
+          writefile(LOG_FILE, prev .. os.date("%H:%M:%S ") .. msg .. "\n")
+        end
+      end)
     end
-    if #LOG_BUF > 0 then flushLog() end
     task.wait(1.0)
   end
 end)
@@ -1372,7 +1403,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.2 (Kaitun + Native Auto Fishing) siap")
+  log("FishIt v5.3 (Kaitun + Native Auto + Verbose Log) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1463,7 +1494,7 @@ end)
 
 return {
   started = true,
-  version = "5.2-kaitun",
+  version = "5.3-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
