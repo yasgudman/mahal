@@ -303,7 +303,7 @@ local function setState(st, txt)
   statusText = txt or st
 end
 
-log(string.format("boot v5.1 | placeId=%s | player=%s | writefile=%s | logFile=%s",
+log(string.format("boot v5.5 | placeId=%s | player=%s | writefile=%s | logFile=%s",
   tostring(game.PlaceId), tostring(player.Name), tostring(type(writefile) == "function"), LOG_FILE))
 
 local function formatCoins(n)
@@ -642,13 +642,14 @@ local function waitIdle(timeoutSec)
   return false
 end
 
-local function applySellThreshold()
+local function applySellThreshold(tier)
   local rf = rem("RF", "UpdateAutoSellThreshold")
   if not rf then return end
+  local t = tonumber(tier) or tonumber(data:Get("AutoSellThreshold")) or CFG.sellMaxRarity
   task.spawn(function()
     local idle = waitIdle(10)
-    log("threshold invoke start | idle=" .. tostring(idle) .. " | tier=" .. tostring(CFG.sellMaxRarity))
-    local ok, res = pcall(function() return rf:InvokeServer(CFG.sellMaxRarity) end)
+    log("threshold invoke start | idle=" .. tostring(idle) .. " | tier=" .. tostring(t))
+    local ok, res = pcall(function() return rf:InvokeServer(t) end)
     log("threshold invoke done | ok=" .. tostring(ok) .. " | res=" .. tostring(res)
       .. " | data.AutoSellThreshold=" .. tostring(data:Get("AutoSellThreshold")))
   end)
@@ -949,7 +950,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.4"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.5"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1134,27 +1135,37 @@ addToggle(pFarm, "Auto-Claim Daily", CFG.autoClaimDaily, function(v) CFG.autoCla
 
 addSection(pFarm, "Auto-Sell")
 local SELL_TIERS = { 5, 6, 7 }
-local rarityBtn = addActionBtn(pFarm, "Sell Max Rarity: ?", C.accent, function()
-  local idx = 1
-  for i, t in ipairs(SELL_TIERS) do if t == CFG.sellMaxRarity then idx = i end end
-  local nextT = SELL_TIERS[idx % #SELL_TIERS + 1]
-  CFG.sellMaxRarity = nextT
-  rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[nextT] or tostring(nextT))
-  applySellThreshold()
-  log("sellMaxRarity -> " .. tostring(nextT))
-  saveConfig()
+local rarityBtn
+rarityBtn = addActionBtn(pFarm, "Sell Max Rarity: ?", C.accent, function()
+  log("rarity tap")
+  local ok, err = pcall(function()
+    local cur = tonumber(data:Get("AutoSellThreshold")) or CFG.sellMaxRarity or 6
+    local idx = 1
+    for i, t in ipairs(SELL_TIERS) do if t == cur then idx = i end end
+    local nextT = SELL_TIERS[idx % #SELL_TIERS + 1]
+    CFG.sellMaxRarity = nextT
+    rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[nextT] or tostring(nextT)) .. " …"
+    log("rarity tap | cur(data)=" .. tostring(cur) .. " -> next=" .. tostring(nextT))
+    saveConfig()
+    applySellThreshold(nextT)
+  end)
+  if not ok then log("rarity tap err: " .. tostring(err)) end
 end)
-rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity))
+rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[tonumber(data:Get("AutoSellThreshold")) or CFG.sellMaxRarity] or "?")
 
 local SELL_EVERY_STEPS = { 5, 10, 15, 20, 25, 30, 40, 50 }
-local sellEveryBtn = addActionBtn(pFarm, "Sell Every: ?", C.accent, function()
-  local idx = 1
-  for i, v in ipairs(SELL_EVERY_STEPS) do if v == CFG.autoSellEvery then idx = i end end
-  local nextN = SELL_EVERY_STEPS[idx % #SELL_EVERY_STEPS + 1]
-  CFG.autoSellEvery = nextN
-  sellEveryBtn.Text = "Sell Every: " .. tostring(nextN) .. " ikan"
-  log("autoSellEvery -> " .. tostring(nextN))
-  saveConfig()
+local sellEveryBtn
+sellEveryBtn = addActionBtn(pFarm, "Sell Every: ?", C.accent, function()
+  local ok, err = pcall(function()
+    local idx = 1
+    for i, v in ipairs(SELL_EVERY_STEPS) do if v == CFG.autoSellEvery then idx = i end end
+    local nextN = SELL_EVERY_STEPS[idx % #SELL_EVERY_STEPS + 1]
+    CFG.autoSellEvery = nextN
+    sellEveryBtn.Text = "Sell Every: " .. tostring(nextN) .. " ikan"
+    log("autoSellEvery -> " .. tostring(nextN))
+    saveConfig()
+  end)
+  if not ok then log("sellEvery tap err: " .. tostring(err)) end
 end)
 sellEveryBtn.Text = "Sell Every: " .. tostring(CFG.autoSellEvery) .. " ikan"
 
@@ -1358,7 +1369,14 @@ task.spawn(function()
       local qStr = getQuestProgressSummary()
 
       hudStep = "statusLabel"
-      statusLabel.Text = string.format("[%s] %s", stateName, statusText)
+      pcall(function() statusLabel.Text = string.format("[%s] %s", stateName, statusText) end)
+      hudStep = "raritySync"
+      if rarityBtn then
+        local thrNow = tonumber(data:Get("AutoSellThreshold"))
+        if thrNow then
+          pcall(function() rarityBtn.Text = "Sell Max Rarity: " .. (TIER_NAMES[thrNow] or tostring(thrNow)) end)
+        end
+      end
       hudStep = "hudText"
       if CFG.hudVisible then
         hudText.Text = string.format(
@@ -1438,7 +1456,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.4 (Kaitun + Native Auto + Spot Gate) siap")
+  log("FishIt v5.5 (Kaitun + UI data-driven) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1535,7 +1553,7 @@ end)
 
 return {
   started = true,
-  version = "5.4-kaitun",
+  version = "5.5-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
