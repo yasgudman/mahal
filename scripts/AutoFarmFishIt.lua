@@ -59,9 +59,19 @@ end
 local RF_PurchaseRod = findRemote("RF/PurchaseFishingRod")
 local RF_PurchaseBait = findRemote("RF/PurchaseBait")
 local RF_SellAll = findRemote("RF/SellAllItems")
+local RF_UpdateSellTier = findRemote("RF/UpdateAutoSellThreshold")
 local RF_ClaimDaily = findRemote("RF/ClaimDailyLogin")
 local RE_EquipItem = findRemote("RE/EquipItem")
 local RE_EquipBait = findRemote("RE/EquipBait")
+
+local RARITY_TIERS = {
+  { tier = 1, name = "Common" },
+  { tier = 2, name = "Uncommon" },
+  { tier = 3, name = "Rare" },
+  { tier = 4, name = "Epic" },
+  { tier = 5, name = "Legendary" },
+  { tier = 6, name = "Mythic" },
+}
 
 -- Katalog Rod & Bait dari ItemUtility (diurutkan harga naik)
 local ROD_CATALOG = {}
@@ -132,12 +142,16 @@ local CFG = {
   hudVisible = true,
   blackScreen = false,
   autoSellThreshold = 20,
+  sellRarityIdx = 3, -- 1=Common, 2=Uncommon, 3=Rare, 4=Epic, 5=Legendary, 6=Mythic
   slideSpeed = 150, -- stud/s untuk smooth slide teleport
 }
 
 local statusText = "Idle (Siap)"
 local needsRelocate = false
 local isSliding = false
+local caughtSinceSell = 0
+local lastFishCount = 0
+local lastAppliedSellTier = nil
 local lastNoRodLog = 0
 local lastNoSpotLog = 0
 local lastDailyCheck = 0
@@ -561,18 +575,31 @@ end
 local function runProgressionStep()
   checkDailyLogin()
 
-  -- Auto-Sell jika ikan >= threshold
-  if CFG.autoSell and RF_SellAll then
-    local inv = data:Get("Inventory")
-    local fish = inv and inv["Fish"]
-    if type(fish) == "table" and #fish >= CFG.autoSellThreshold then
-      setStatus("Auto-Sell Ikan...")
-      local ok = pcall(function() RF_SellAll:InvokeServer() end)
-      if ok then
-        stats.sells = stats.sells + 1
-        log("auto-sell fish (" .. tostring(#fish) .. ")")
-        task.wait(0.3)
-      end
+  -- Update counter ikan tertangkap dari perubahan Inventory.Fish
+  local inv = data:Get("Inventory")
+  local fish = inv and inv["Fish"]
+  local curFishCount = type(fish) == "table" and #fish or 0
+  if curFishCount > lastFishCount then
+    caughtSinceSell = caughtSinceSell + (curFishCount - lastFishCount)
+  end
+  lastFishCount = curFishCount
+
+  -- Auto-Sell setiap N ikan tertangkap + sync Rarity Threshold
+  if CFG.autoSell and RF_SellAll and (caughtSinceSell >= CFG.autoSellThreshold or curFishCount >= CFG.autoSellThreshold) then
+    local tierInfo = RARITY_TIERS[CFG.sellRarityIdx] or RARITY_TIERS[1]
+    if RF_UpdateSellTier and lastAppliedSellTier ~= tierInfo.tier then
+      pcall(function() RF_UpdateSellTier:InvokeServer(tierInfo.tier) end)
+      lastAppliedSellTier = tierInfo.tier
+    end
+    setStatus(string.format("Auto-Sell (<=%s)...", tierInfo.name))
+    local ok = pcall(function() RF_SellAll:InvokeServer() end)
+    if ok then
+      stats.sells = stats.sells + 1
+      caughtSinceSell = 0
+      local afterInv = data:Get("Inventory")
+      lastFishCount = (afterInv and afterInv["Fish"] and #afterInv["Fish"]) or 0
+      log("auto-sell fish (<= " .. tierInfo.name .. ")")
+      task.wait(0.3)
     end
   end
 
@@ -841,7 +868,7 @@ local function addActionBtn(parent, label, color, onClick)
   return b
 end
 
-local function addSlider(parent, label, minVal, maxVal, defaultVal, onChange)
+local function addSlider(parent, label, unit, minVal, maxVal, defaultVal, onChange)
   local box = Instance.new("Frame")
   box.Size = UDim2.new(1, -4, 0, 48)
   box.BackgroundColor3 = Color3.fromRGB(25, 29, 38)
@@ -852,7 +879,7 @@ local function addSlider(parent, label, minVal, maxVal, defaultVal, onChange)
   lbl.Size = UDim2.new(1, -20, 0, 20)
   lbl.Position = UDim2.new(0, 10, 0, 4)
   lbl.BackgroundTransparency = 1
-  lbl.Text = string.format("%s: %d stud/s", label, defaultVal)
+  lbl.Text = string.format("%s: %d %s", label, defaultVal, unit)
   lbl.TextColor3 = Color3.fromRGB(230, 235, 245)
   lbl.Font = Enum.Font.GothamSemibold
   lbl.TextSize = 11
@@ -880,7 +907,7 @@ local function addSlider(parent, label, minVal, maxVal, defaultVal, onChange)
     local rel = math.clamp((inp.Position.X - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
     local val = math.floor(minVal + (maxVal - minVal) * rel + 0.5)
     fill.Size = UDim2.new(rel, 0, 1, 0)
-    lbl.Text = string.format("%s: %d stud/s", label, val)
+    lbl.Text = string.format("%s: %d %s", label, val, unit)
     onChange(val)
   end
 
@@ -928,10 +955,25 @@ addToggle(pKaitun, "Auto-Equip Rod (Hotbar)", CFG.autoEquip, function(v) CFG.aut
 addToggle(pKaitun, "Auto-Walk ke Spot Air", CFG.autoWalk, function(v) CFG.autoWalk = v end)
 addToggle(pKaitun, "Auto-Buy & Equip Rod", CFG.autoBuyRod, function(v) CFG.autoBuyRod = v end)
 addToggle(pKaitun, "Auto-Buy & Equip Bait", CFG.autoBuyBait, function(v) CFG.autoBuyBait = v end)
-addToggle(pKaitun, "Auto-Sell All Fish", CFG.autoSell, function(v) CFG.autoSell = v end)
+addToggle(pKaitun, "Auto-Sell Every N Caught", CFG.autoSell, function(v) CFG.autoSell = v end)
+addSlider(pKaitun, "Sell Every", "ikan", 5, 50, CFG.autoSellThreshold, function(val)
+  CFG.autoSellThreshold = val
+end)
+local rarityBtn
+rarityBtn = addActionBtn(pKaitun, "🐟 Sell Max Rarity: " .. RARITY_TIERS[CFG.sellRarityIdx].name, Color3.fromRGB(30, 64, 175), function()
+  CFG.sellRarityIdx = (CFG.sellRarityIdx % #RARITY_TIERS) + 1
+  local t = RARITY_TIERS[CFG.sellRarityIdx]
+  rarityBtn.Text = "🐟 Sell Max Rarity: " .. t.name
+  if RF_UpdateSellTier then
+    task.spawn(function()
+      pcall(function() RF_UpdateSellTier:InvokeServer(t.tier) end)
+      lastAppliedSellTier = t.tier
+    end)
+  end
+end)
 
 -- Teleport Tab Controls (dengan Slide Speed Slider)
-addSlider(pTeleport, "Slide Speed", 50, 350, CFG.slideSpeed, function(val)
+addSlider(pTeleport, "Slide Speed", "stud/s", 50, 350, CFG.slideSpeed, function(val)
   CFG.slideSpeed = val
 end)
 addActionBtn(pTeleport, "⛔ Cancel Slide", Color3.fromRGB(153, 27, 27), function()
