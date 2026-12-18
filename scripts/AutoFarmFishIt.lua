@@ -219,6 +219,7 @@ local CFG = {
   hudVisible = true,
   blackScreen = false,
   debugLog = true,           -- tulis log ke FishItKaitun_Log.txt
+  manualClick = false,       -- false = pakai Auto Fishing native game
 }
 
 local CONFIG_FILE = "FishItKaitun_Config.json"
@@ -920,7 +921,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.1"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.2"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1232,6 +1233,7 @@ addActionBtn(pMisc, "⚡ FPS Boost (Low Graphics)", Color3.fromRGB(30, 58, 138),
 end)
 
 addSection(pMisc, "DEBUG & CONFIG")
+addToggle(pMisc, "Fallback klik manual (Auto)", CFG.manualClick, function(v) CFG.manualClick = v; saveConfig() end)
 addToggle(pMisc, "Log ke File (FishItKaitun_Log.txt)", CFG.debugLog, function(v) CFG.debugLog = v; saveConfig() end)
 addActionBtn(pMisc, "💾 Save Config Sekarang", Color3.fromRGB(16, 185, 129), function()
   local ok = saveConfig()
@@ -1337,8 +1339,24 @@ task.spawn(function()
 end)
 
 -- ============================================================
--- 4. Main Auto-Farm Loop (Controller-Only)
+-- 4. Main Auto-Farm Loop (Kaitun + Native Auto Fishing)
 -- ============================================================
+local function enableNativeAuto()
+  local re = rem("RE", "SetAutoFishingEnabled")
+  if not re then
+    log("gagal resolve RE SetAutoFishingEnabled")
+    return false
+  end
+  local ok, err = pcall(function() re:FireServer(true) end)
+  if ok then
+    stats.nativeEnables = (stats.nativeEnables or 0) + 1
+    log("native AutoFishing -> FireServer(true)")
+  else
+    log("native AutoFishing fire gagal: " .. tostring(err))
+  end
+  return ok
+end
+
 local function guard()
   if getgenv().FISHAUTO_STOP or not CFG.autoFarm then return false end
   if isBusyBlocked() then return false end
@@ -1354,7 +1372,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.1 (Kaitun Progression + Log) siap")
+  log("FishIt v5.2 (Kaitun + Native Auto Fishing) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1368,14 +1386,18 @@ task.spawn(function()
         end
 
         if snap.Phase == "Reeling" then
-          setState("FISH_LOOP", "Reeling...")
-          local notBefore = (snap.InputSource ~= "Auto" or not snap.ActivatedAt)
-            and 0 or (snap.ActivatedAt + 0.5)
-          if os.clock() >= notBefore then
-            FC:RequestFishingMinigameClick("Auto")
-            stats.clicks = stats.clicks + 1
+          setState("FISH_LOOP", "Reeling (Auto Fishing native)")
+          if CFG.manualClick then
+            local notBefore = (snap.InputSource ~= "Auto" or not snap.ActivatedAt)
+              and 0 or (snap.ActivatedAt + 0.5)
+            if os.clock() >= notBefore then
+              FC:RequestFishingMinigameClick("Auto")
+              stats.clicks = stats.clicks + 1
+            end
+            task.wait(CLICK_DELAY)
+          else
+            task.wait(0.25)
           end
-          task.wait(CLICK_DELAY)
           return
         end
 
@@ -1402,6 +1424,13 @@ task.spawn(function()
         buyBaitPass()
         -- =========================
 
+        -- Native Auto Fishing aktif? Biarkan module Auto milik game yang mancing.
+        if data:Get("AutoFishing") == true then
+          setState("FISH_LOOP", "Auto Fishing native aktif")
+          task.wait(0.5)
+          return
+        end
+
         if not ensureRodEquipped() then
           setState("EQUIP_BEST", "Menunggu rod...")
           task.wait(0.5)
@@ -1414,31 +1443,11 @@ task.spawn(function()
           return
         end
 
-        local av = FC:GetAvailability()
-        if av.Ready then
-          setState("FISH_LOOP", "Auto-Cast")
-          task.wait(0.25)
-          if FC:PrepareAuto(guard) then
-            local cam = workspace.CurrentCamera
-            if cam then
-              FC:RequestChargeFishingRod(cam.ViewportSize / 2, true)
-              stats.charges = stats.charges + 1
-            end
-          end
-          return
+        -- Nyalakan Auto Fishing native (remote yang sama dengan tombol UI game)
+        if enableNativeAuto() then
+          setState("FISH_LOOP", "Nyalakan Auto Fishing native...")
         end
-
-        if av.Reason == "Inventory" and CFG.autoSellFull then
-          setState("SELL_FULL", "Inventory penuh -> Sell All")
-          if FC:NoInventorySpace(guard) then
-            stats.sells = stats.sells + 1
-          end
-          task.wait(0.5)
-          return
-        end
-
-        local waitFor = (av.WakeAt and math.max(0.05, av.WakeAt - os.clock())) or 0.3
-        task.wait(math.min(waitFor, 1))
+        task.wait(0.6)
       end)
       if not ok then
         stats.errors = stats.errors + 1
@@ -1454,7 +1463,7 @@ end)
 
 return {
   started = true,
-  version = "5.1-kaitun",
+  version = "5.2-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
