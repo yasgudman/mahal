@@ -5,6 +5,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3.5 — Target Rod Selector + Save/Load Config
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`) — **siap tes live Delta** |
+
+- **Target Rod Selector:** pilih rod spesifik yang mau dibeli di tab **Kaitun** (`Auto (Best)` atau pilih dari daftar `ROD_CATALOG` non-jebakan), plus log error `RF_PurchaseRod` jika ditolak server.
+- **Save / Auto-Load Config:** simpan otomatis ke `FishItKaitun_Config.json` (`writefile`/`readfile`) setiap kali toggle/slider/pilihan diubah + tombol manual **Save Config Sekarang** di tab **Misc**.
+
 ### v3.4 — Critical Bug Fixes (Auto-Sell, Auto-Swap, Rod Ladder, Cleanup, 3D AFK)
 | | |
 |---|---|
