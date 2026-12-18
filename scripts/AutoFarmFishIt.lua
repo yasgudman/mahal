@@ -49,6 +49,9 @@ local TierUtility = require(ReplicatedStorage.Shared.TierUtility)
 local Net = require(ReplicatedStorage.Packages.Net)
 local data = Replion.Client:GetReplion("Data") or Replion.Client:WaitReplion("Data")
 
+local log        -- forward; di-assign di bagian State & Config
+local flushLog   -- forward
+
 -- Remote Kaitun: objek yang sama persis dengan yang dipakai controller game.
 -- Lazy resolve: tidak ada panggilan Net saat script di-load.
 local REMOTE_CACHE = {}
@@ -69,8 +72,6 @@ end
 
 local CONNS = {}
 local gui = nil
-local log        -- forward; di-assign di bagian State & Config
-local flushLog   -- forward
 
 local function addConn(conn)
   if conn then CONNS[#CONNS + 1] = conn end
@@ -259,6 +260,7 @@ local lastFishCount = 0
 local lastNoRodLog = 0
 local lastNoSpotLog = 0
 local lastHeartbeat = 0
+local lastAutoFishing = nil
 local sessionStartClock = os.clock()
 local sessionStartCoins = data:Get("Coins") or 0
 local CAST_DIST_AUTO = 17.5
@@ -303,7 +305,7 @@ local function setState(st, txt)
   statusText = txt or st
 end
 
-log(string.format("boot v5.6 | placeId=%s | player=%s | writefile=%s | logFile=%s",
+log(string.format("boot v5.7 | placeId=%s | player=%s | writefile=%s | logFile=%s",
   tostring(game.PlaceId), tostring(player.Name), tostring(type(writefile) == "function"), LOG_FILE))
 
 local function formatCoins(n)
@@ -962,7 +964,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.6"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.7"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1361,6 +1363,11 @@ task.spawn(function()
       refreshCaughtCounter()
 
       hudStep = "hb"
+      local afNow = data:Get("AutoFishing") == true
+      if afNow ~= lastAutoFishing then
+        log("AutoFishing " .. tostring(lastAutoFishing) .. " -> " .. tostring(afNow))
+        lastAutoFishing = afNow
+      end
       local coinsNow = data:Get("Coins") or 0
       if os.clock() - lastHeartbeat >= 5 then
         lastHeartbeat = os.clock()
@@ -1422,12 +1429,18 @@ end)
 -- ============================================================
 -- 4. Main Auto-Farm Loop (Kaitun + Native Auto Fishing)
 -- ============================================================
+local lastEnableAt = 0
 local function enableNativeAuto()
+  if os.clock() - lastEnableAt < 8 then
+    log("native AutoFishing skip (cooldown)")
+    return false
+  end
   local re = rem("RE", "SetAutoFishingEnabled")
   if not re then
     log("gagal resolve RE SetAutoFishingEnabled")
     return false
   end
+  lastEnableAt = os.clock()
   local ok, err = pcall(function() re:FireServer(true) end)
   if ok then
     stats.nativeEnables = (stats.nativeEnables or 0) + 1
@@ -1468,7 +1481,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.6 (Kaitun + threshold rate-limit) siap")
+  log("FishIt v5.7 (Kaitun + AutoFishing transition log) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1565,7 +1578,7 @@ end)
 
 return {
   started = true,
-  version = "5.6-kaitun",
+  version = "5.7-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
