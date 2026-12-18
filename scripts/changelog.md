@@ -5,6 +5,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.3 — Log flush tiap baris + pcall HUD loop + tunda threshold ke Idle
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Catatan** | Log v5.2 sesi `1797592154-176246`: boot 18:09:32 → native AutoFishing ON → 3 siklus mancing sukses (~22 s) → **user tap "Sell Max Rarity"** → kick. Config: `sellMaxRarity` 6→7→5; `data.AutoSellThreshold` tetap 6 (nol efek). |
+
+- **Log hilang karena buffer:** flush cuma di HUD loop tiap 1 dtk, dan HUD loop mati setelah iterasi pertama (heartbeat 5 dtk nggak pernah muncul; flush cuma kejadian pas 20 baris). Sekarang `log()` flush tiap baris + HUD loop dibungkus `pcall` dan nulis `[HUD-ERR]` ke log kalau error.
+- **`applySellThreshold`** sekarang: tunggu `FC:GetSnapshot().Phase == "Idle"` (maks 10 dtk), lalu log `threshold invoke start | idle | tier`, `threshold invoke done | ok | res | data.AutoSellThreshold`.
+- **`doSellAll`** log hasil `SellAllItems invoke | ok | res`.
+- Versi 5.3.
+
 ### v5.2 — Pakai Auto Fishing native (SetAutoFishingEnabled) — akar BAC dari log
 | | |
 |---|---|
