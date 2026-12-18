@@ -5,6 +5,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v3.1 — Opsi B Safe (Mobile GUI + Coordinator + BackpackController + MoveTo)
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK (`luajit -bl`), bebas `Net` factory / `CFrame` write / `VirtualUser` — **siap tes live Delta** |
+
+- Hapus semua panggilan factory `Net:RemoteFunction`/`RemoteEvent` di inisialisasi (penyebab kick `BAC 3221` sebelum GUI muncul).
+- Hapus `hrp.CFrame` write & `VirtualUser`; putar arah & jalan ke air murni pakai `PathfindingService` + `Humanoid:MoveTo`.
+- Pertahankan Mobile Dark GUI (floating toggle button, tab **Auto-Farm** & **Misc**, HUD Overlay, Black Screen AFK, FPS Boost).
+
 ### v3 — Kaitun Full Progression + Mobile-Friendly GUI
 | | |
 |---|---|
