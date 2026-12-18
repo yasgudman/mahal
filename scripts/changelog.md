@@ -5,6 +5,19 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.2 — Pakai Auto Fishing native (SetAutoFishingEnabled) — akar BAC dari log
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Status** | Sintaks OK; akar masalah dari `FishItKaitun_Log.txt` sesi `1797591515-759379` |
+
+- **Log kick (20 baris)**: boot 18:04:20 → auto-farm jalan sendiri (config autoFarm=true) → EQUIP_BEST → FISH_LOOP → cast ditolak "Cannot fish here!" → walk → cast → BitePresentation → Reeling → **tidak ada satu pun panggilan `rem()` (remote Kaitun) di log** → Reeling → Recovering lalu berhenti (kick ±14.5 detik setelah boot).
+- **Akar**: script memanggil Coordinator dengan InputSource `"Auto"` (`RequestFishingMinigameClick("Auto")`, `RequestChargeFishingRod(..., true)`) padahal setelan `AutoFishing` player `false`, plus loop klik 0.19 s buatan sendiri. Module Auto milik game cuma jalan kalau `data:Get("AutoFishing") == true` (gate `AutoFishingLevel=0`; level player 14).
+- **Fix**: `enableNativeAuto()` → `Net:RemoteEvent("SetAutoFishingEnabled"):FireServer(true)` (remote yang sama dengan tombol UI "Toggle auto fishing"), lalu script tidak klik/cast sendiri lagi (klik manual hanya jika `CFG.manualClick`, default false). Flow: ensureRod → ensureFishingSpot → enable native → biarkan module Auto game yang mancing. Kalau pemain gerak, module Auto sendiri yang matiin (jarak >8 stud) dan script nyalain lagi.
+- **Toggle baru di Misc**: "Fallback klik manual (Auto)".
+
 ### v5.1 — Debug log ke file + Rod Picker semua rod + redesign GUI
 | | |
 |---|---|
