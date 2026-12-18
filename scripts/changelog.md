@@ -3,6 +3,24 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ---
 
+## `AutoFarmFishIt.lua`
+
+### v1 — auto-farm lewat API publik Coordinator
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Loader** | `loadstring(game:HttpGet("https://raw.githubusercontent.com/yasgudman/mahal/main/scripts/AutoFarmFishIt.lua"))()` |
+| **Sumber** | `roblox-mcp-bridge/notes/auto-farm.lua` (md5 `5b666a1a39afe89287bb442d9ea5db5f`) |
+| **Dasar** | Fase 4 spy passive: urutan remote `ChargeFishingRod` → `RequestFishingMinigameStarted(y, pow, serverTime)` → `CatchFishCompleted`, timing mean 1.17 s / 9.02 s |
+| **Cara kerja** | `require(ReplicatedStorage.Controllers.FishingController)` → Coordinator. Fase `Reeling`: `RequestFishingMinigameClick("Auto")` tiap 0.19 s. Fase `Idle`: `GetAvailability().Ready` → `PrepareAuto(guard)` → `RequestChargeFishingRod(cam.ViewportSize/2, true)`. `Reason == "Inventory"` → `NoInventorySpace(guard)`. Guard: attribute `InCutscene`/`IsTrading`/`SellAll`, `EquippedType == "Fishing Rods"` dari Replion Data |
+| **Catatan** | `EquippedType` BUKAN attribute player (tidak ada) — harus `require(rs.Packages.Replion).Client:GetReplion("Data"):Get("EquippedType")`. Load ulang tidak dobel (`FISHAUTO_RUNNING`) |
+| **Stop** | `getgenv().FISHAUTO_STOP = true` |
+| **Status** | BELUM di-test live (butuh izin Fire/Invoke) |
+| **Verifikasi** | syntax OK (`luajit`), raw URL HTTP 200, md5 lokal == raw |
+
+---
+
 ## `TradeOnlyFishIt.lua`
 
 ### Fix #8 — `ZIndexBehavior` bukan properti `Frame` (notif tetap gak muncul) + harness-ku sendiri salah
