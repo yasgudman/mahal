@@ -303,7 +303,7 @@ local function setState(st, txt)
   statusText = txt or st
 end
 
-log(string.format("boot v5.5 | placeId=%s | player=%s | writefile=%s | logFile=%s",
+log(string.format("boot v5.6 | placeId=%s | player=%s | writefile=%s | logFile=%s",
   tostring(game.PlaceId), tostring(player.Name), tostring(type(writefile) == "function"), LOG_FILE))
 
 local function formatCoins(n)
@@ -642,17 +642,29 @@ local function waitIdle(timeoutSec)
   return false
 end
 
+local lastThresholdAt = 0
+local thresholdInFlight = false
+local THRESHOLD_MIN_GAP = 3
+
 local function applySellThreshold(tier)
-  local rf = rem("RF", "UpdateAutoSellThreshold")
-  if not rf then return end
   local t = tonumber(tier) or tonumber(data:Get("AutoSellThreshold")) or CFG.sellMaxRarity
+  if thresholdInFlight or (os.clock() - lastThresholdAt) < THRESHOLD_MIN_GAP then
+    log("threshold skip (cooldown/in-flight) | tier=" .. tostring(t))
+    return false
+  end
+  local rf = rem("RF", "UpdateAutoSellThreshold")
+  if not rf then return false end
+  thresholdInFlight = true
+  lastThresholdAt = os.clock()
   task.spawn(function()
     local idle = waitIdle(10)
     log("threshold invoke start | idle=" .. tostring(idle) .. " | tier=" .. tostring(t))
     local ok, res = pcall(function() return rf:InvokeServer(t) end)
     log("threshold invoke done | ok=" .. tostring(ok) .. " | res=" .. tostring(res)
       .. " | data.AutoSellThreshold=" .. tostring(data:Get("AutoSellThreshold")))
+    thresholdInFlight = false
   end)
+  return true
 end
 
 local function getOwnedRodIds()
@@ -950,7 +962,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.5"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.6"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1456,7 +1468,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.5 (Kaitun + UI data-driven) siap")
+  log("FishIt v5.6 (Kaitun + threshold rate-limit) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1553,7 +1565,7 @@ end)
 
 return {
   started = true,
-  version = "5.5-kaitun",
+  version = "5.6-kaitun",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
