@@ -5,6 +5,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 
 ## `AutoFarmFishIt.lua`
 
+### v5.6 — Rate-limit UpdateAutoSellThreshold (BAC 8223)
+| | |
+|---|---|
+| **Tanggal** | 2026-12-18 |
+| **File** | `scripts/AutoFarmFishIt.lua` |
+| **Log v5.5**: tap rarity masuk (fixed) — 6× `UpdateAutoSellThreshold` dalam ~11 dtk (tier 7→5→6→7→5→6, 2× ke SECRET) lalu 7× tap Sell Every, lalu ~70 dtk idle (auto=false) → BAC 8223 saat scroll tab Rods. |
+
+- **Temuan:** handler rarity & label sudah jalan (`rarity tap | cur(data)=6 -> next=7`, `threshold invoke done | ok=true | res=true`). Pemicu paling mungkin: **burst 6 invoke `UpdateAutoSellThreshold` dalam 11 dtk** (termasuk 2× set SECRET tanpa prompt konfirmasi UI game).
+- **Fix:** `applySellThreshold` sekarang rate-limit — minimal **3 detik** antar invoke + flag `thresholdInFlight` (1 request jalan). Kalau kena cooldown → log `threshold skip (cooldown/in-flight)`.
+- Versi 5.6.
+
 ### v5.5 — Label rarity dari data server + tombol rarity responsif + pcall statusLabel
 | | |
 |---|---|
