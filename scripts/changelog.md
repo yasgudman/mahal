@@ -329,3 +329,17 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
   Config: SPY_OUT=true default, matikan via getgenv().BACGUARD.
 - Re-execute raw loader di sesi yang sama = upgrade ke v1.2 (versi lama
   berhenti sendiri), tanpa rejoin.
+
+## 2026-12-19 — AutoFarmFishIt v5.8 (anti-BAC rewrite)
+- Recon (decompile FishingRuntime): Core L189 `power = InputSource=="Auto"
+  and 0.5 or GetPower(ChargeStartedAt)` — native Auto kirim power 0.5
+  konstan + status "Auto" = signature paling gampang dideteksi. v5.7 lama
+  nyalain native Auto via SetAutoFishingEnabled (premium-gated) tiap sesi.
+- v5.8: buang SetAutoFishingEnabled(true). Cast manual via Coordinator:
+  RequestChargeFishingRod(pos,false) -> tahan charge acak 0.15-1.2s ->
+  release via FC:GetFishingInput() (jalur input resmi, ReleaseCharge(Token)).
+  Reel klik Manual jeda acak 0.10-0.22s; gap pasca-tangkapan 1-5.4s
+  (baseline manusia Fase 4); idle 8-25s tiap 15-40 cast.
+- "Instant fishing": TryReel spam menaikkan progress tanpa remote per klik,
+  tapi cast->complete <2s vs manusia 7.7-12.1s = signature paling vuln.
+  Tidak diimplementasi.
