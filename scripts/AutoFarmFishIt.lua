@@ -253,6 +253,20 @@ end
 
 loadConfig()
 
+-- Override manual: set getgenv().FISHAUTO_CFG = { autoSellEvery = 0, ... }
+-- SEBELUM execute untuk menimpa config tersimpan (isolasi eksperimen BAC).
+do
+  local userCfg = getgenv().FISHAUTO_CFG
+  if type(userCfg) == "table" then
+    for k, v in pairs(userCfg) do
+      if CFG[k] ~= nil and type(v) == type(CFG[k]) then
+        CFG[k] = v
+        log("cfg override: " .. tostring(k) .. " = " .. tostring(v))
+      end
+    end
+  end
+end
+
 local stateName = "IDLE"
 local statusText = "Siap (Controller-Only)"
 local needsRelocate = false
