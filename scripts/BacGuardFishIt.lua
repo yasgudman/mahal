@@ -26,15 +26,17 @@
 --   BAC.log("apa pun")                                     -- catatan manual
 --   dump getgenv().BAC dekat saat kick: { log = "FishItBAC_Log.txt" }
 -- ============================================================================
+local VERSION = "bac-guard 1.2"
 
-if getgenv().BAC then
+if getgenv().BAC and getgenv().BAC.version == VERSION then
 	return { alreadyLoaded = true }
 end
+-- Versi lama masih hidup: lanjut upgrade — tabel baru akan menggantikan
+-- getgenv().BAC, dan loop heartbeat lama otomatis berhenti (cek identitas).
 
 -- ----------------------------------------------------------------------------
 -- 0. Konfigurasi & probe lingkungan
 -- ----------------------------------------------------------------------------
-local VERSION = "bac-guard 1.1"
 local LOG_FILE = "FishItBAC_Log.txt"
 local LOG_CAP_BYTES = 49152 -- trim di atas ~48 KB, sisakan ekor 40 KB
 
@@ -46,6 +48,10 @@ local CFG = {
 	DEFAULT_PACE = 0.35, -- jarak minimal dua call ke remote yang sama (detik)
 	HEARTBEAT_S = 5, -- garis detak ke file log
 	FLUSH_S = 5, -- interval flush buffer log
+	SPY_OUT = true, -- passive OUT spy: catat semua FireServer/InvokeServer
+	-- keluar ke remote milik `net`. Pattern proven (remote-spy-passive.lua,
+	-- 43 entry di Delta) — hook per CLASS metatable, bukan metatable `game`
+	-- (yang itu yang bikin Delta mental di v1.0).
 	HOOK_KICK = false, -- hook __namecall "Kick": OFF default — di Delta memicu
 	-- crash/mental saat load (laporan 19 Des, konsisten 2x: autoexecute &
 	-- manual, tanpa guard aman). Sentinel PlayerRemoving tetap menangkap kick
@@ -304,6 +310,105 @@ function BAC.net(name) return resolve("RE", name) end
 function BAC.netFn(name) return resolve("RF", name) end
 
 -- ----------------------------------------------------------------------------
+-- 5b. Passive OUT spy — catat SEMUA FireServer/InvokeServer keluar ke remote
+--     milik `net`. Print-only: tidak mengubah argumen, tidak membatalkan call.
+--     Pattern proven: remote-spy-passive.lua (43 entry, Delta, 18 Des) — hook
+--     per CLASS metatable, BUKAN metatable `game` (itu yang crash di v1.0).
+--     Tujuan: kick berikutnya, baris OUT terakhir persis sebelum KICK-DETECT
+--     menunjukkan call pemicunya.
+-- ----------------------------------------------------------------------------
+local outCount = 0
+
+local function serArg(v, depth)
+	depth = (depth or 0) + 1
+	local t = typeof(v)
+	if t == "Instance" then
+		return v.ClassName .. "[" .. v.Name .. "]"
+	elseif t == "table" then
+		if depth >= 3 then return "{...}" end
+		local parts, n = {}, 0
+		for k, val in pairs(v) do
+			n = n + 1
+			if n > 8 then parts[#parts + 1] = "..." break end
+			parts[#parts + 1] = tostring(k) .. "=" .. serArg(val, depth)
+		end
+		return "{" .. table.concat(parts, ",") .. "}"
+	elseif t == "string" then
+		return string.format("%q", v):sub(1, 80)
+	elseif t == "Vector3" then
+		return string.format("V3(%.1f,%.1f,%.1f)", v.X, v.Y, v.Z)
+	elseif t == "number" or t == "boolean" or t == "nil" then
+		return tostring(v)
+	else
+		return "<" .. t .. ">"
+	end
+end
+
+local function installOutSpy()
+	if not CFG.SPY_OUT then
+		log("stage: OUT spy dilewati (SPY_OUT=false)")
+		flushLog()
+		return
+	end
+	if type(getrawmetatable) ~= "function"
+		or type(newcclosure) ~= "function"
+		or type(setreadonly) ~= "function"
+		or type(getnamecallmethod) ~= "function" then
+		log("stage: OUT spy dilewati (API hook kurang)")
+		flushLog()
+		return
+	end
+	local net = findNetModule()
+	if not net then
+		log("stage: OUT spy dilewati (net module tidak ada)")
+		flushLog()
+		return
+	end
+	local isNetRemote, watched = {}, 0
+	pcall(function()
+		for _, child in ipairs(net:GetChildren()) do
+			if child:IsA("RemoteEvent") or child:IsA("RemoteFunction") then
+				isNetRemote[child] = child.Name
+				watched = watched + 1
+			end
+		end
+	end)
+	local function hookClass(classInst)
+		local mt = getrawmetatable(classInst)
+		if not mt then return false end
+		if rawget(mt, "__bacguard") then return true end
+		local old = rawget(mt, "__namecall")
+		if type(old) ~= "function" then return false end
+		setreadonly(mt, false)
+		mt.__namecall = newcclosure(function(self, ...)
+			local m = getnamecallmethod()
+			if m == "FireServer" or m == "InvokeServer" then
+				local nm = isNetRemote[self]
+				if nm then
+					outCount = outCount + 1
+					local args = { ... }
+					local a = {}
+					for i = 1, math.min(#args, 6) do
+						a[i] = serArg(args[i], 0)
+					end
+					log(string.format("OUT #%d %s %s %s",
+						outCount, m, nm, table.concat(a, " ")))
+				end
+			end
+			return old(self, ...)
+		end)
+		rawset(mt, "__bacguard", true)
+		setreadonly(mt, true)
+		return true
+	end
+	local okRE = pcall(hookClass, Instance.new("RemoteEvent"))
+	local okRF = pcall(hookClass, Instance.new("RemoteFunction"))
+	log(string.format("stage: OUT spy RE=%s RF=%s watched=%d",
+		tostring(okRE), tostring(okRF), watched))
+	flushLog()
+end
+
+-- ----------------------------------------------------------------------------
 -- 6. Pacing + log wrapper fire/invoke
 -- ----------------------------------------------------------------------------
 local lastCall, callCount = {}, 0
@@ -354,6 +459,7 @@ local function hbLine()
 end
 
 installKickSentinel()
+installOutSpy()
 
 log(string.format("BOOT %s executor=%s writefile=%s player=%s place=%s",
 	VERSION, executorName, tostring(canWrite),
@@ -369,7 +475,8 @@ BAC.log = log
 BAC.flush = flushLog
 BAC.kickEvent = kickEvent
 BAC.stats = function()
-	return { calls = callCount, hb = hbCount, bootTick = bootTick, uptime = tick() - bootTick }
+	return { calls = callCount, out = outCount, hb = hbCount,
+		bootTick = bootTick, uptime = tick() - bootTick }
 end
 
 getgenv().BAC = BAC
