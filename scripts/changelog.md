@@ -299,3 +299,14 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 | **Akar** | Baru dibuat |
 | **Fitur** | Notif ON/OFF di layar, auto-detect trade remotes, late-bound observer, loop 0.5s |
 | **Pelajaran** | Remote trade Fish It! bisa di-load lazy — wajib ada `DescendantAdded` observer |
+
+
+## 2026-12-19 — BacGuardFishIt v1.0
+- Sistem BAC-GUARD: hindari pola pemicu BAC-1215 (GetDescendants() sinkron,
+  decompile massal, resolve plaintext `net`) + forensik kick ke file
+  `FishItBAC_Log.txt` (KICK-DETECT: waktu persis, place, job) + pacing remote
+  0.35s dengan log `CALL #N` + resolve lazy via `Packages.Net` (watchdog 3s).
+- Loader: raw `scripts/BacGuardFishIt.lua`. Execute paling awal di sesi.
+- Pull bukti setelah kick: `notes/read-bac-log.lua` via bridge.
+- Jujur: bukan patch anti-cheat — mekanisme deteksi server belum terbukti;
+  v1.0 menghindari pola tersangka + membuktikan timing lewat log.
