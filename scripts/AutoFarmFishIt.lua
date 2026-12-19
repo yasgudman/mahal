@@ -32,7 +32,13 @@ if getgenv().FISHAUTO_RUNNING then
   task.wait(0.3)
 end
 
-local uiRoot = (type(gethui) == "function" and gethui()) or CoreGui
+local uiRoot
+do
+  -- v5.10: PlayerGui duluan — gethui/CoreGui memicu error
+  -- "lacking capability Plugin" saat ditulis dari thread HUD.
+  local pg = game:GetService("Players").LocalPlayer:FindFirstChild("PlayerGui")
+  uiRoot = pg or ((type(gethui) == "function" and gethui()) or CoreGui)
+end
 local oldGui = uiRoot:FindFirstChild("FishItKaitunUI")
 if oldGui then oldGui:Destroy() end
 
@@ -674,7 +680,7 @@ local keeperSent = {}
 local function keeperLockPass()
   if not CFG.keeperLock then return end
   local inv = data:Get("Inventory")
-  local fish = inv and inv["Fish"]
+  local fish = getFishPool(inv)
   if type(fish) ~= "table" then return end
   local re = nil
   for _, item in ipairs(fish) do
@@ -693,9 +699,17 @@ end
 local caughtSinceSell = 0
 local lastFishSeen = 0
 
+-- v5.10: ikan ternyata disimpan di Inventory["Items"], BUKAN "Fish"
+-- (probe: Inventory.Fish tidak ada; Items=86). Tetap cek "Fish" dulu
+-- buat kompatibilitas bila struktur berubah.
+local function getFishPool(inv)
+  if type(inv) ~= "table" then return nil end
+  return inv["Fish"] or inv["Items"]
+end
+
 local function refreshCaughtCounter()
   local inv = data:Get("Inventory")
-  local fish = inv and inv["Fish"]
+  local fish = getFishPool(inv)
   local n = type(fish) == "table" and #fish or 0
   if n > lastFishSeen then
     caughtSinceSell = caughtSinceSell + (n - lastFishSeen)
@@ -705,7 +719,7 @@ end
 
 local function countSellable()
   local inv = data:Get("Inventory")
-  local fish = inv and inv["Fish"]
+  local fish = getFishPool(inv)
   if type(fish) ~= "table" then return 0 end
   local n = 0
   for _, item in ipairs(fish) do
@@ -853,6 +867,21 @@ local function ensureBestBait()
   if not re then return end
   pcall(function() re:FireServer(pick.id) end)
   log("equip bait terbaik: " .. tostring(pick.name) .. " (luck " .. tostring(pick.luck) .. ")")
+end
+
+local function getBestBaitName()
+  local inv = data:Get("Inventory")
+  local baits = inv and inv["Baits"]
+  if type(baits) ~= "table" then return "-" end
+  local byId = {}
+  for _, it in ipairs(baits) do
+    if type(it) == "table" and it.Id then byId[it.Id] = true end
+  end
+  local pick = nil
+  for _, b in ipairs(BAIT_CATALOG) do
+    if byId[b.id] and (not pick or b.luck > pick.luck) then pick = b end
+  end
+  return pick and pick.name or "-"
 end
 
 local lastBaitAttempt = 0
@@ -1091,7 +1120,7 @@ local titleLbl = Instance.new("TextLabel")
 titleLbl.Size = UDim2.new(1, -96, 1, 0)
 titleLbl.Position = UDim2.new(0, 28, 0, 0)
 titleLbl.BackgroundTransparency = 1
-titleLbl.Text = "Fish It! Kaitun  ·  v5.7"
+titleLbl.Text = "Fish It! Kaitun  ·  v5.10"
 titleLbl.TextColor3 = C.text
 titleLbl.Font = Enum.Font.GothamBold
 titleLbl.TextSize = 14
@@ -1117,7 +1146,7 @@ headerBtn("✕", -34, function() main.Visible = false end)
 makeDraggable(header, main)
 
 -- Tabs
-local TAB_W = 78
+local TAB_W = 50
 local tabBar = Instance.new("Frame")
 tabBar.Size = UDim2.new(1, -20, 0, 30)
 tabBar.Position = UDim2.new(0, 10, 0, 50)
@@ -1238,11 +1267,39 @@ local function addActionBtn(parent, label, color, onClick)
   return b
 end
 
-local pFarm = createPage("Kaitun")
+-- ===== Halaman Status (tab pertama, diupdate HUD loop) =====
+local pStatus = createPage("Status")
+local statusRows = {}
+local function addStatusRow(label, key)
+  local row = Instance.new("Frame")
+  row.Size = UDim2.new(1, -4, 0, 36)
+  row.BackgroundColor3 = C.row
+  row.BorderSizePixel = 0
+  row.Parent = pStatus
+  addCorner(row, 9)
+  local l = newLabel(row, label, 11, C.muted, false)
+  l.Size = UDim2.new(0, 96, 1, 0)
+  l.Position = UDim2.new(0, 10, 0, 0)
+  local v = newLabel(row, "-", 12, C.text, true)
+  v.Size = UDim2.new(1, -120, 1, 0)
+  v.Position = UDim2.new(0, 110, 0, 0)
+  v.TextXAlignment = Enum.TextXAlignment.Right
+  v.TextTruncate = Enum.TextTruncate.AtEnd
+  statusRows[key] = v
+end
+addStatusRow("State", "state")
+addStatusRow("Coins", "coins")
+addStatusRow("Fish", "fish")
+addStatusRow("Rod", "rod")
+addStatusRow("Bait", "bait")
+addStatusRow("Pulau", "island")
+addStatusRow("Auto-Sell", "sell")
+
+local pFarm = createPage("Farm")
 local pRods = createPage("Rods")
 local pTele = createPage("Teleport")
 local pMisc = createPage("Misc")
-selectTab("Kaitun")
+selectTab("Status")
 
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -4, 0, 30)
@@ -1481,7 +1538,7 @@ task.spawn(function()
     local okLoop, errLoop = pcall(function()
       hudStep = "inv"
       local inv = data:Get("Inventory")
-      local fish = inv and inv["Fish"]
+      local fish = getFishPool(inv)
       local curFish = type(fish) == "table" and #fish or 0
       if curFish > lastFishCount then
         stats.fishCaught = stats.fishCaught + (curFish - lastFishCount)
@@ -1525,16 +1582,31 @@ task.spawn(function()
       end
       hudStep = "hudText"
       if CFG.hudVisible then
-        hudText.Text = string.format(
-          "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s | Pulau: %s\nQuest: %s\nSell: %d/%d max %s",
-          stateName, statusText,
-          formatCoins(coinsNow), formatCoins(coinsPerHr),
-          stats.fishCaught, fishPerHr,
-          rodName, loc, qStr,
-          caughtSinceSell, CFG.autoSellEvery or 0,
-          TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
-        )
+        pcall(function()
+          hudText.Text = string.format(
+            "[%s] %s\nCoins: %s (%s/hr) | Fish: %d (%.0f/hr)\nRod: %s | Pulau: %s\nQuest: %s\nSell: %d/%d max %s",
+            stateName, statusText,
+            formatCoins(coinsNow), formatCoins(coinsPerHr),
+            stats.fishCaught, fishPerHr,
+            rodName, loc, qStr,
+            caughtSinceSell, CFG.autoSellEvery or 0,
+            TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity)
+          )
+        end)
       end
+      -- v5.10: halaman Status
+      pcall(function()
+        if statusRows.state then
+          statusRows.state.Text = stateName
+          statusRows.coins.Text = formatCoins(coinsNow) .. " (" .. formatCoins(coinsPerHr) .. "/hr)"
+          statusRows.fish.Text = string.format("%d | jual %d/%d",
+            stats.fishCaught, caughtSinceSell, CFG.autoSellEvery or 0)
+          statusRows.rod.Text = rodName
+          statusRows.bait.Text = getBestBaitName()
+          statusRows.island.Text = loc
+          statusRows.sell.Text = "max " .. (TIER_NAMES[CFG.sellMaxRarity] or tostring(CFG.sellMaxRarity))
+        end
+      end)
       hudStep = "flush"
       if #LOG_BUF > 0 then flushLog() end
     end)
@@ -1655,7 +1727,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.9 (manual humanized + equip-best + zone-walk fallback) siap")
+  log("FishIt v5.10 (GUI Status page + fish pool fix + equip-best) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1758,7 +1830,7 @@ end)
 
 return {
   started = true,
-  version = "5.9-kaitun-manual",
+  version = "5.10-kaitun-manual",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
