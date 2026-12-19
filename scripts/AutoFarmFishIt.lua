@@ -210,6 +210,7 @@ local CFG = {
   keeperMinTier = 6,
   autoBuyRod = false,
   autoBuyBait = false,
+  autoEquipBait = true,      -- v5.9: equip bait terbaik dari inventory
   targetRodId = 0,           -- 0 = auto best
   reserveCoins = 0,
   autoClaimDaily = true,
@@ -384,31 +385,77 @@ local function findRodSlotInHotbar()
   return bestSlot, bestUuid
 end
 
+local lastEquipItemAt = 0
 local function ensureRodEquipped()
   if not CFG.autoEquip then
     return data:Get("EquippedType") == "Fishing Rods"
   end
 
-  local slot, rodUuid = findRodSlotInHotbar()
-  if data:Get("EquippedType") == "Fishing Rods" and (not rodUuid or data:Get("EquippedId") == rodUuid) then
+  -- v5.9: pilih rod TERBAIK dari INVENTORY (bukan cuma yang sudah di hotbar).
+  local inv = data:Get("Inventory")
+  local rods = inv and inv["Fishing Rods"]
+  local bestUuid, bestScore = nil, -1
+  if type(rods) == "table" then
+    for _, it in ipairs(rods) do
+      if type(it) == "table" and it.Id and it.UUID then
+        local info = ROD_NAMES[it.Id]
+        local score = info and info.score or 0
+        if score > bestScore then
+          bestScore, bestUuid = score, it.UUID
+        end
+      end
+    end
+  end
+  if not bestUuid then return false end
+
+  if data:Get("EquippedType") == "Fishing Rods" and data:Get("EquippedId") == bestUuid then
     return true
   end
 
-  if not slot then
-    if os.clock() - lastNoRodLog > 5 then
-      lastNoRodLog = os.clock()
-      log("tidak ada rod di hotbar")
+  -- Pastikan rod terbaik ada di hotbar (RE EquipItem menambah slot hotbar);
+  -- kalau belum, minta server masukkan dulu.
+  local slot
+  local function rescan()
+    local eqItems = data:Get("EquippedItems") or {}
+    for s, u in ipairs(eqItems) do
+      if u == bestUuid then slot = s; return end
     end
-    return false
+  end
+  rescan()
+  if not slot then
+    if os.clock() - lastEquipItemAt > 5 then
+      lastEquipItemAt = os.clock()
+      local re = rem("RE", "EquipItem")
+      if re then
+        pcall(function() re:FireServer(bestUuid, "Fishing Rods") end)
+        log("tambah rod terbaik ke hotbar (EquipItem)")
+      end
+    end
+    local deadline = os.clock() + 3
+    while os.clock() < deadline and not slot do
+      task.wait(0.15)
+      rescan()
+    end
+  end
+  if not slot then
+    -- fallback: rod hotbar lama supaya tetap bisa mancing
+    slot, bestUuid = findRodSlotInHotbar()
+    if not slot then
+      if os.clock() - lastNoRodLog > 5 then
+        lastNoRodLog = os.clock()
+        log("tidak ada rod di hotbar")
+      end
+      return false
+    end
   end
 
   setState("EQUIP_BEST", "Equip rod slot " .. tostring(slot))
-  BC:ToolbarInput(slot, rodUuid, "")
+  BC:ToolbarInput(slot, bestUuid, "")
   stats.equips = stats.equips + 1
 
   local deadline = os.clock() + 2.0
   while os.clock() < deadline and not getgenv().FISHAUTO_STOP do
-    if data:Get("EquippedType") == "Fishing Rods" and data:Get("EquippedId") == rodUuid then
+    if data:Get("EquippedType") == "Fishing Rods" and data:Get("EquippedId") == bestUuid then
       return true
     end
     task.wait(0.1)
@@ -493,6 +540,26 @@ local function walkPath(hum, hrp, targetPos)
   return moveToPoint(hum, hrp, targetPos, 5.0)
 end
 
+local function nearestWaterZonePos(hrp)
+  local zones = workspace:FindFirstChild("Zones")
+  if not zones then return nil, nil end
+  local best, bd = nil, math.huge
+  for _, c in ipairs(zones:GetChildren()) do
+    for _, g in ipairs(c:GetChildren()) do
+      for _, p in ipairs(g:GetChildren()) do
+        if p:IsA("BasePart") then
+          local flat = Vector3.new(p.Position.X - hrp.Position.X, 0, p.Position.Z - hrp.Position.Z)
+          if flat.Magnitude < bd then
+            bd = flat.Magnitude
+            best = p.Position
+          end
+        end
+      end
+    end
+  end
+  return best, bd
+end
+
 local function ensureFishingSpot()
   local char = player.Character
   local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -522,35 +589,54 @@ local function ensureFishingSpot()
     end
   end
 
-  local bestStand, bestDir = nil, nil
-  local radii = { 12, 24, 36, 48, 64, 80, 100, 125, 150, 180 }
+  local bestNear, bestNearDir = nil, nil
+  local bestFar, bestFarDir = nil, nil
+  local radii = { 12, 24, 36, 48, 64, 80, 100, 125, 150, 180, 220, 260, 300, 350, 400 }
   for _, r in ipairs(radii) do
     for i = 0, 15 do
       local rad = math.rad(i * 22.5)
       local cx = hrp.Position.X + math.sin(rad) * r
       local cz = hrp.Position.Z + math.cos(rad) * r
-      local gHit = getGroundAt(Vector3.new(cx, 0, cz), hrp.Position.Y + 16, char, 40)
-      if gHit and math.abs(gHit.Position.Y - hrp.Position.Y) <= 25 then
+      local gHit = getGroundAt(Vector3.new(cx, 0, cz), hrp.Position.Y + 16, char, 400)
+      if gHit then
         local standPos = gHit.Position + Vector3.new(0, 3, 0)
         for j = 0, 7 do
           local drad = math.rad(j * 45)
           local dir = Vector3.new(math.sin(drad), 0, math.cos(drad))
           if canFishFrom(standPos, dir, fishParams) then
-            bestStand = standPos
-            bestDir = dir
+            if math.abs(gHit.Position.Y - hrp.Position.Y) <= 25 then
+              -- prioritas: spot se-level (gampang dicapai jalan)
+              bestNear, bestNearDir = standPos, dir
+            elseif not bestFar then
+              -- cadangan: spot lebih rendah/tinggi (turun bukit dsb.)
+              bestFar, bestFarDir = standPos, dir
+            end
             break
           end
         end
       end
-      if bestStand then break end
+      if bestNear then break end
     end
-    if bestStand then break end
+    if bestNear then break end
   end
 
+  local bestStand, bestDir = bestNear or bestFar, bestNearDir or bestFarDir
+
   if not bestStand then
+    -- fallback v5.9: jalan menuju zone air terdekat, lalu scan ulang
+    -- dari posisi baru (loop berikutnya).
+    local zpos, zdist = nearestWaterZonePos(hrp)
+    if zpos and zdist and zdist > 20 then
+      if os.clock() - lastNoSpotLog > 5 then
+        lastNoSpotLog = os.clock()
+        log(string.format("spot scan gagal -> jalan ke arah air (%.0f stud)", zdist))
+      end
+      walkPath(hum, hrp, Vector3.new(zpos.X, hrp.Position.Y, zpos.Z))
+      return false
+    end
     if os.clock() - lastNoSpotLog > 5 then
       lastNoSpotLog = os.clock()
-      log("spot mancing tidak ditemukan dalam 180 stud")
+      log("spot mancing tidak ditemukan dalam 400 stud")
     end
     return false
   end
@@ -740,6 +826,33 @@ local function buyRodPass()
     local re = rem("RE", "EquipItem")
     if re then pcall(function() re:FireServer(uuid, "Fishing Rods") end) end
   end
+end
+
+-- v5.9: equip bait terbaik yang dimiliki (sekali per sesi; state bait server
+-- tidak terekspos di Replion Data, jadi tanpa perbandingan current).
+local baitTried = false
+local function ensureBestBait()
+  if not CFG.autoEquipBait or baitTried then return end
+  baitTried = true
+  local inv = data:Get("Inventory")
+  local baits = inv and inv["Baits"]
+  if type(baits) ~= "table" then return end
+  local byId = {}
+  for _, it in ipairs(baits) do
+    if type(it) == "table" and it.Id then byId[it.Id] = true end
+  end
+  local pick = nil
+  for _, b in ipairs(BAIT_CATALOG) do
+    if byId[b.id] and (not pick or b.luck > pick.luck) then pick = b end
+  end
+  if not pick then
+    log("tidak ada bait di inventory -> skip equip")
+    return
+  end
+  local re = rem("RE", "EquipBait")
+  if not re then return end
+  pcall(function() re:FireServer(pick.id) end)
+  log("equip bait terbaik: " .. tostring(pick.name) .. " (luck " .. tostring(pick.luck) .. ")")
 end
 
 local lastBaitAttempt = 0
@@ -1542,7 +1655,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.8 (manual humanized, TANPA SetAutoFishingEnabled) siap")
+  log("FishIt v5.9 (manual humanized + equip-best + zone-walk fallback) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1586,6 +1699,7 @@ task.spawn(function()
 
         -- ===== Kaitun passes =====
         claimDailyPass()
+        ensureBestBait()
         keeperLockPass()
         if (CFG.autoSellEvery or 0) > 0 and caughtSinceSell >= CFG.autoSellEvery then
           setState("SELL_CHECK", "Auto-Sell " .. caughtSinceSell .. " ikan")
@@ -1644,7 +1758,7 @@ end)
 
 return {
   started = true,
-  version = "5.8-kaitun-manual",
+  version = "5.9-kaitun-manual",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
