@@ -1459,11 +1459,58 @@ local function disableNativeAuto()
   return ok
 end
 
+-- ============================================================
+-- 4b. v5.8 — Humanized manual cast (TANPA SetAutoFishingEnabled)
+-- ============================================================
+-- Alasan: Core line 189 -> power = InputSource=="Auto" and 0.5 or
+-- GetPower(ChargeStartedAt). Native Auto mengirim power 0.5 konstan
+-- + status "Auto" di trafik = signature paling gampang dideteksi
+-- (lihat OUT spy BAC-82210). Jalur Manual meniru pemain asli:
+-- power turunan durasi charge, timing acak sesuai baseline manusia.
+local HUM = {
+  preCast = { 0.20, 0.90 }, -- jeda sebelum mulai charge
+  charge = { 0.15, 1.20 }, -- lama charge -> menentukan power (variasi!)
+  postCatch = { 1.0, 5.4 }, -- gap complete -> cast berikut (baseline manusia)
+  click = { 0.10, 0.22 }, -- jarak antar klik reel
+  idleEvery = { 15, 40 }, -- tiap N cast ...
+  idleFor = { 8, 25 }, -- ... nganggur selama ini
+}
+local function rng(t)
+  return t[1] + math.random() * (t[2] - t[1])
+end
+
+local castCount = 0
+local nextIdleAt = math.random(HUM.idleEvery[1], HUM.idleEvery[2])
+
 local function guard()
   if getgenv().FISHAUTO_STOP or not CFG.autoFarm then return false end
   if isBusyBlocked() then return false end
   if data:Get("EquippedType") ~= "Fishing Rods" then return false end
   return FC.Core:HasLivingCharacter()
+end
+
+local function humanCast()
+  if not FC:PrepareAuto(guard) then return false end
+  task.wait(rng(HUM.preCast))
+  local cam = workspace.CurrentCamera
+  if not cam then return false end
+  if not FC:RequestChargeFishingRod(cam.ViewportSize / 2, false) then
+    return false -- BeginCharge Manual ditolak (availability/cooldown)
+  end
+  castCount = castCount + 1
+  local chargeDur = rng(HUM.charge)
+  task.wait(chargeDur) -- fase Charging: tahan -> menentukan power
+  local snap = FC:GetSnapshot()
+  if snap.Phase == "Charging" then
+    local release = FC:GetFishingInput()
+    if release then
+      release(nil, false) -- jalur input resmi: Core:ReleaseCharge(Token)
+    end
+  end
+  if getgenv().BAC and getgenv().BAC.log then
+    getgenv().BAC.log(string.format("farm cast #%d charge=%.2fs", castCount, chargeDur))
+  end
+  return true
 end
 
 local rejectCount = 0
@@ -1481,7 +1528,7 @@ if FC.Core and FC.Core.RequestRejected then
 end
 
 task.spawn(function()
-  log("FishIt v5.7 (Kaitun + AutoFishing transition log) siap")
+  log("FishIt v5.8 (manual humanized, TANPA SetAutoFishingEnabled) siap")
   local lastPhaseLogged = nil
   while not getgenv().FISHAUTO_STOP do
     if not CFG.autoFarm then
@@ -1490,24 +1537,25 @@ task.spawn(function()
       local ok, err = pcall(function()
         local snap = FC:GetSnapshot()
         if snap.Phase ~= lastPhaseLogged then
-          log("phase " .. tostring(lastPhaseLogged) .. " -> " .. tostring(snap.Phase))
+          local prev = lastPhaseLogged
+          log("phase " .. tostring(prev) .. " -> " .. tostring(snap.Phase))
           lastPhaseLogged = snap.Phase
           if snap.Phase == "AwaitingCast" then rejectCount = 0 end
+          if snap.Phase == "Idle"
+            and (prev == "Reeling" or prev == "AwaitingCatch" or prev == "Recovering") then
+            local gap = rng(HUM.postCatch)
+            setState("HUMAN_GAP", string.format("jeda pasca-tangkapan %.1fs", gap))
+            task.wait(gap)
+          end
         end
 
         if snap.Phase == "Reeling" then
-          setState("FISH_LOOP", "Reeling (Auto Fishing native)")
-          if CFG.manualClick then
-            local notBefore = (snap.InputSource ~= "Auto" or not snap.ActivatedAt)
-              and 0 or (snap.ActivatedAt + 0.5)
-            if os.clock() >= notBefore then
-              FC:RequestFishingMinigameClick("Auto")
-              stats.clicks = stats.clicks + 1
-            end
-            task.wait(CLICK_DELAY)
-          else
-            task.wait(0.25)
-          end
+          setState("FISH_LOOP", "Reeling (manual terhumanisasi)")
+          -- InputSource "Auto" milik native auto — di jalur manual klik
+          -- langsung dengan jeda acak ala manusia.
+          FC:RequestFishingMinigameClick("Manual")
+          stats.clicks = stats.clicks + 1
+          task.wait(rng(HUM.click))
           return
         end
 
@@ -1534,14 +1582,12 @@ task.spawn(function()
         buyBaitPass()
         -- =========================
 
-        -- Native Auto Fishing aktif? Cuma izinkan kalau posisi & arah memang valid.
+        -- ======================================================
+        -- v5.8: JANGAN pakai native Auto (SetAutoFishingEnabled).
+        -- Kalau masih nyala (sisa sesi lama), matikan sekali.
+        -- ======================================================
         if data:Get("AutoFishing") == true then
-          if isAtValidSpot() then
-            setState("FISH_LOOP", "Auto Fishing native aktif")
-            task.wait(0.5)
-            return
-          end
-          log("auto native nyala tapi spot invalid -> matikan dulu")
+          log("native Auto masih on -> dimatikan (v5.8 jalur manual)")
           disableNativeAuto()
           task.wait(0.3)
         end
@@ -1558,10 +1604,16 @@ task.spawn(function()
           return
         end
 
-        -- Nyalakan Auto Fishing native (remote yang sama dengan tombol UI game)
-        if enableNativeAuto() then
-          setState("FISH_LOOP", "Nyalakan Auto Fishing native...")
+        -- anti-pola: nganggur berkala
+        if castCount >= nextIdleAt then
+          local pause = rng(HUM.idleFor)
+          setState("HUMAN_IDLE", string.format("nganggur %.0fs", pause))
+          task.wait(pause)
+          nextIdleAt = castCount + math.random(HUM.idleEvery[1], HUM.idleEvery[2])
+          return
         end
+
+        humanCast()
         task.wait(0.6)
       end)
       if not ok then
@@ -1578,7 +1630,7 @@ end)
 
 return {
   started = true,
-  version = "5.7-kaitun",
+  version = "5.8-kaitun-manual",
   gui = "FishItKaitunUI",
   stop = "set getgenv().FISHAUTO_STOP = true",
 }
