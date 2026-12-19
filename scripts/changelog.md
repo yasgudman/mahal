@@ -343,3 +343,18 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 - "Instant fishing": TryReel spam menaikkan progress tanpa remote per klik,
   tapi cast->complete <2s vs manusia 7.7-12.1s = signature paling vuln.
   Tidak diimplementasi.
+
+## 2026-12-19 — AutoFarmFishIt v5.9 (debug dari log device)
+- Bug 1 (loncat-loncat, gagal mancing di pulau baru): player di y=106,
+  air (zone Ocean) di y=-86 jarak 260 stud; radius scan cuma 180 + filter
+  elevasi ±25 → semua kandidat ditolak → WALK_SPOT loop selamanya.
+  Fix: radius sampai 400, filter elevasi jadi prioritas dua tingkat
+  (se-level > turun bukit), getGroundAt depth 400, fallback jalan ke
+  zone air terdekat (`nearestWaterZonePos`) lalu scan ulang.
+- Bug 2 (rod bagus nggak kepakai): Luck Rod/Demascus Rod ada di Inventory
+  tapi hotbar=false — findRodSlotInHotbar cuma lihat hotbar. Fix:
+  ensureRodEquipped pilih skor terbaik dari Inventory; kalau belum di
+  hotbar → RE EquipItem(uuid,"Fishing Rods") masukin hotbar → ToolbarInput.
+  Fallback rod hotbar lama.
+- Bug 3 (bait): tidak ada equip-best bait sama sekali. Fix:
+  ensureBestBait() sekali per sesi (RE EquipBait), config autoEquipBait.
