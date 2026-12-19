@@ -34,7 +34,7 @@ end
 -- ----------------------------------------------------------------------------
 -- 0. Konfigurasi & probe lingkungan
 -- ----------------------------------------------------------------------------
-local VERSION = "bac-guard 1.0"
+local VERSION = "bac-guard 1.1"
 local LOG_FILE = "FishItBAC_Log.txt"
 local LOG_CAP_BYTES = 49152 -- trim di atas ~48 KB, sisakan ekor 40 KB
 
@@ -46,7 +46,22 @@ local CFG = {
 	DEFAULT_PACE = 0.35, -- jarak minimal dua call ke remote yang sama (detik)
 	HEARTBEAT_S = 5, -- garis detak ke file log
 	FLUSH_S = 5, -- interval flush buffer log
+	HOOK_KICK = false, -- hook __namecall "Kick": OFF default — di Delta memicu
+	-- crash/mental saat load (laporan 19 Des, konsisten 2x: autoexecute &
+	-- manual, tanpa guard aman). Sentinel PlayerRemoving tetap menangkap kick
+	-- server; hook ini cuma ekstra utk Kick sisi klien, jadi aman ditinggal.
 }
+
+-- Override user: set getgenv().BACGUARD = { HOOK_KICK = true, ... } sebelum
+-- execute untuk menimpa konfigurasi di atas.
+do
+	local user = getgenv().BACGUARD
+	if type(user) == "table" then
+		for k, v in pairs(user) do
+			if CFG[k] ~= nil then CFG[k] = v end
+		end
+	end
+end
 
 local canWrite = type(writefile) == "function"
 	and type(isfile) == "function"
@@ -127,14 +142,24 @@ end
 
 local function installKickSentinel()
 	-- (a) PlayerRemoving utk LocalPlayer: jalur paling andal saat disconnect/kick.
+	log("stage: sentinel PlayerRemoving...")
+	flushLog()
 	pcall(function()
 		Players.PlayerRemoving:Connect(function(pl)
 			if pl == LP then kickEvent("PlayerRemoving") end
 		end)
 	end)
+	log("stage: sentinel PlayerRemoving ok")
+	flushLog()
 	-- (b) Hook __namecall "Kick" — HANYA menangkap Kick yang dipanggil di sisi
 	--     klien (script lain). Kick dari server TIDAK lewat sini; itu tetap
 	--     direkam oleh (a) dan heartbeat. Jujur soal batas ini.
+	--     DEFAULT OFF (CFG.HOOK_KICK): di Delta memicu crash saat load.
+	if not CFG.HOOK_KICK then
+		log("stage: namecall hook dilewati (HOOK_KICK=false)")
+		flushLog()
+		return
+	end
 	if type(getrawmetatable) == "function" and type(getnamecallmethod) == "function" then
 		pcall(function()
 			local mt = getrawmetatable(game)
@@ -334,6 +359,7 @@ log(string.format("BOOT %s executor=%s writefile=%s player=%s place=%s",
 	VERSION, executorName, tostring(canWrite),
 	tostring(LP and LP.Name or "?"),
 	tostring((function() local ok, v = pcall(function() return game.PlaceId end) return ok and v or "?" end)())))
+flushLog() -- crash saat load = log harus sudah di disk
 
 -- API publik
 BAC.version = VERSION
