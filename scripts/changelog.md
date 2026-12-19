@@ -318,3 +318,14 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
   utk kick server). Opt-in: getgenv().BACGUARD = { HOOK_KICK = true }.
 - Tambahan: stage logging + flush tiap langkah load — kalau masih mental,
   FishItBAC_Log.txt memperlihatkan stage terakhir sebelum crash.
+
+## 2026-12-19 — Bukti kick pertama + BacGuardFishIt v1.2
+- Kick BAC-82210 terekam forensik: 09:03:16 WIB, 6m17s setelah join
+  (08:56:59), `how=PlayerRemoving` — sentinel bekerja. **Nol call** via
+  BAC.fire sepanjang sesi; trafik farm script di luar wrapper = blind spot.
+- v1.2: passive OUT spy — semua FireServer/InvokeServer ke remote `net`
+  tercatat sebagai `OUT #N` (hook per CLASS metatable, pattern proven
+  remote-spy-passive; BUKAN hook metatable game yang crash di v1.0).
+  Config: SPY_OUT=true default, matikan via getgenv().BACGUARD.
+- Re-execute raw loader di sesi yang sama = upgrade ke v1.2 (versi lama
+  berhenti sendiri), tanpa rejoin.
