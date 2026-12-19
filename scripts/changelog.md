@@ -310,3 +310,11 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
 - Pull bukti setelah kick: `notes/read-bac-log.lua` via bridge.
 - Jujur: bukan patch anti-cheat — mekanisme deteksi server belum terbukti;
   v1.0 menghindari pola tersangka + membuktikan timing lewat log.
+
+## 2026-12-19 — BacGuardFishIt v1.1 (hotfix)
+- v1.0 bikin Delta mental saat load (konsisten: autoexecute & manual, tanpa
+  guard aman). Tersangka utama: hook __namecall di metatable `game`.
+- Fix: HOOK_KICK=false default (sentinel PlayerRemoving tetap jalan, cukup
+  utk kick server). Opt-in: getgenv().BACGUARD = { HOOK_KICK = true }.
+- Tambahan: stage logging + flush tiap langkah load — kalau masih mental,
+  FishItBAC_Log.txt memperlihatkan stage terakhir sebelum crash.
