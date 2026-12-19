@@ -358,3 +358,16 @@ Catat setiap perubahan file di folder `scripts/`. Newest di atas.
   Fallback rod hotbar lama.
 - Bug 3 (bait): tidak ada equip-best bait sama sekali. Fix:
   ensureBestBait() sekali per sesi (RE EquipBait), config autoEquipBait.
+
+## 2026-12-19 — AutoFarmFishIt v5.10 (GUI + auto-sell fix)
+- **Auto-sell bug akar masalahnya ketemu via probe**: `Inventory["Fish"]`
+  TIDAK ADA — ikan disimpan di `Inventory["Items"]` (86 item). Counter,
+  countSellable, keeperLock semuanya baca key salah → `caughtSinceSell`
+  tidak pernah naik → SellAll tidak pernah trigger. Fix: helper
+  `getFishPool(inv)` = Fish or Items, dipakai di semua titik.
+- **HUD error `lacking capability Plugin`** tiap update (teks status
+  beku): root GUI pindah ke PlayerGui (fallback gethui/CoreGui), tulisan
+  HUD dibungkus pcall.
+- **GUI**: tab baru "Status" (State/Coins/Fish/Rod/Bait/Pulau/Auto-Sell,
+  live update), tab "Kaitun" jadi "Farm", tab dirapatkan (50px), default
+  tab = Status, judul v5.10.
